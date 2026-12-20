@@ -1,0 +1,33 @@
+{
+    "name": "mariuz/firebird-pure",
+    "description": "Pure PHP driver for the Firebird database: the wire protocol over a TCP socket, with a PDO-style and an ibase-style API. No C extension, no fbclient.",
+    "type": "library",
+    "license": "MIT",
+    "keywords": ["firebird", "firebirdsql", "database", "driver", "pdo", "ibase", "interbase"],
+    "require": {
+        "php": ">=8.1"
+    },
+    "require-dev": {
+        "phpunit/phpunit": "^10.5 || ^11.5 || ^12.0"
+    },
+    "suggest": {
+        "ext-gmp": "Fast big integers for SRP authentication (ext-gmp or ext-bcmath is required)",
+        "ext-bcmath": "Big integers for SRP authentication when ext-gmp is missing",
+        "ext-openssl": "ChaCha20 wire encryption (without it only Arc4, or no encryption, is possible)",
+        "ext-pdo": "Lets FirebirdPure\\PDO extend \\PDO, so it can be passed where a PDO object is expected"
+    },
+    "autoload": {
+        "psr-4": {
+            "FirebirdPure\\": "src/"
+        },
+        "files": ["src/ibase.php"]
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "FirebirdPure\\Tests\\": "tests/"
+        }
+    },
+    "scripts": {
+        "test": "phpunit"
+    }
+}

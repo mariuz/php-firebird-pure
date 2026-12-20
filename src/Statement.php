@@ -1,0 +1,994 @@
+<?php
+
+declare(strict_types=1);
+
+namespace FirebirdPure;
+
+/**
+ * A prepared statement and its cursor.
+ *
+ * Values come back as PHP values: integers as int, exact numerics with decimals as
+ * string, FLOAT/DOUBLE as float, BOOLEAN as bool, DATE/TIME/TIMESTAMP as strings
+ * ("Y-m-d", "H:i:s", "Y-m-d H:i:s"), INT128 as string, BLOBs as their content
+ * (or as a BlobId when $fetchBlobs is false), NULL as null.
+ */
+final class Statement
+{
+    private const OP_RESPONSE = 9;
+    private const OP_ALLOCATE_STATEMENT = 62;
+    private const OP_EXECUTE = 63;
+    private const OP_FETCH = 65;
+    private const OP_FETCH_RESPONSE = 66;
+    private const OP_FREE_STATEMENT = 67;
+    private const OP_PREPARE_STATEMENT = 68;
+    private const OP_INFO_SQL = 70;
+    private const OP_EXECUTE2 = 76;
+    private const OP_SQL_RESPONSE = 78;
+
+    public const TYPE_SELECT = 1;
+    public const TYPE_INSERT = 2;
+    public const TYPE_UPDATE = 3;
+    public const TYPE_DELETE = 4;
+    public const TYPE_DDL = 5;
+    public const TYPE_EXEC_PROCEDURE = 8;
+    public const TYPE_START_TRANS = 9;
+    public const TYPE_COMMIT = 10;
+    public const TYPE_ROLLBACK = 11;
+    public const TYPE_SELECT_FOR_UPD = 12;
+    public const TYPE_SET_GENERATOR = 13;
+    public const TYPE_SAVEPOINT = 14;
+
+    // how a column is decoded
+    private const K_TEXT = 0;
+    private const K_VARYING = 1;
+    private const K_INT32 = 2;
+    private const K_INT32_SCALED = 3;
+    private const K_INT64 = 4;
+    private const K_INT64_SCALED = 5;
+    private const K_FLOAT = 6;
+    private const K_DOUBLE = 7;
+    private const K_DATE = 8;
+    private const K_TIME = 9;
+    private const K_TIMESTAMP = 10;
+    private const K_BLOB = 11;
+    private const K_BOOLEAN = 12;
+    private const K_INT128 = 13;
+    private const K_RAW = 14;
+    private const K_TEXT_MB = 15;
+
+    private const DESCRIBE = "\x07\x09\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x08";
+
+    public string $sql;
+    /** One of the TYPE_* constants */
+    public int $type = 0;
+    /** @var Column[] result columns */
+    public array $columns = [];
+    /** @var Column[] parameters */
+    public array $params = [];
+    /** Return BLOB columns as their content (true) or as BlobId objects (false) */
+    public bool $fetchBlobs = true;
+    /** Number of sub-second digits in TIME and TIMESTAMP strings (0 to 4) */
+    public int $fractionDigits = 0;
+    /** Rows asked for in one op_fetch */
+    public int $fetchSize = 0;
+
+    private Connection $conn;
+    private int $handle = -1;
+    private int $tr = 0;
+    private bool $cursorOpen = false;
+    private bool $eof = true;
+    /** @var list<array<int,mixed>> rows received and not handed out yet */
+    private array $rows = [];
+    private int $rowPos = 0;
+    private int $rowCount = 0;
+    private ?int $affected = null;
+    private string $outBlr = '';
+    /** @var int[] */
+    private array $kinds = [];
+    /** @var int[] wire length (TEXT: byte length; others fixed) */
+    private array $lens = [];
+    /** @var int[] scale or character count, depending on the kind */
+    private array $extra = [];
+    /** @var int[] indexes of BLOB columns */
+    private array $blobCols = [];
+    private int $nullBytes = 0;
+    private int $nullAligned = 0;
+    /** @var array<int,string> */
+    private array $dateCache = [];
+
+    /** @internal use Connection::prepare() */
+    public function __construct(Connection $conn, int $tr, string $sql)
+    {
+        $this->conn = $conn;
+        $this->sql = $sql;
+        $this->tr = $tr;
+        $ch = $conn->ch;
+        $n = \strlen($sql);
+        $items = "\x15" . "\x04" . self::DESCRIBE . "\x05" . self::DESCRIBE;
+        // allocate and prepare travel together; 0xFFFF means "the statement just allocated"
+        $ch->write(pack('N2', self::OP_ALLOCATE_STATEMENT, $conn->dbHandle())
+            . pack('N5', self::OP_PREPARE_STATEMENT, $tr, 0xFFFF, 3, $n) . $sql . str_repeat("\0", (4 - $n) & 3)
+            . pack('N', \strlen($items)) . $items . str_repeat("\0", (4 - \strlen($items)) & 3)
+            . pack('N', 65535));
+        try {
+            [$this->handle] = $conn->response();
+        } catch (FirebirdException $e) {
+            $conn->lazy++;
+            throw $e;
+        }
+        try {
+            [, , $buf] = $conn->response();
+            $this->parseDescribe($buf);
+        } catch (\Throwable $e) {
+            $this->free();
+            throw $e;
+        }
+        $this->setUpColumns();
+    }
+
+    public function __destruct()
+    {
+        try {
+            $this->free();
+        } catch (\Throwable $e) {
+        }
+    }
+
+    /** The server-side statement handle, or -1 once freed. */
+    public function handle(): int
+    {
+        return $this->handle;
+    }
+
+    // ------------------------------------------------------------------ describe
+
+    private function parseDescribe(string $buf): void
+    {
+        $i = 0;
+        $n = \strlen($buf);
+        while ($i < $n) {
+            $item = \ord($buf[$i]);
+            if ($item === 0x15) { // isc_info_sql_stmt_type
+                $ln = \ord($buf[$i + 1]) | (\ord($buf[$i + 2]) << 8);
+                $this->type = self::leInt($buf, $i + 3, $ln);
+                $i += 3 + $ln;
+            } elseif (($item === 4 || $item === 5) && $i + 1 < $n && \ord($buf[$i + 1]) === 7) {
+                $ln = \ord($buf[$i + 2]) | (\ord($buf[$i + 3]) << 8);
+                $count = self::leInt($buf, $i + 4, $ln);
+                $i += 4 + $ln;
+                $list = [];
+                $next = $this->parseVars($buf, $i, $list, $count);
+                while ($next > 0) {
+                    // the description did not fit: ask again, starting at the first missing one
+                    $this->conn->ch->write(pack('N3', self::OP_INFO_SQL, $this->handle, 0)
+                        . self::xdr("\x14\x02" . pack('v', $next) . \chr($item) . self::DESCRIBE) . pack('N', 65535));
+                    [, , $more] = $this->conn->response();
+                    $ln2 = \ord($more[2]) | (\ord($more[3]) << 8);
+                    $j = 4 + $ln2;
+                    $next = $this->parseVars($more, $j, $list, $count);
+                }
+                ksort($list);
+                if ($item === 4) {
+                    $this->columns = array_values($list);
+                } else {
+                    $this->params = array_values($list);
+                }
+            } elseif ($item === 1) {
+                break;
+            } else {
+                $i++;
+            }
+        }
+    }
+
+    /**
+     * @param array<int,Column> $list
+     * @return int 0 when complete, else the index to continue from
+     */
+    private function parseVars(string $buf, int &$i, array &$list, int $count): int
+    {
+        $n = \strlen($buf);
+        $index = 0;
+        $col = null;
+        while ($i < $n) {
+            $item = \ord($buf[$i]);
+            if ($item === 1) {            // isc_info_end
+                return 0;
+            }
+            if (($item === 4 || $item === 5) && $i + 1 < $n && \ord($buf[$i + 1]) === 7) {
+                return 0;                 // the next list starts
+            }
+            if ($item === 2) {            // isc_info_truncated
+                $i++;
+                // the variable being described when the buffer ran out is incomplete
+                unset($list[$index]);
+                return max(1, $index);
+            }
+            if ($item === 8) {            // isc_info_sql_describe_end
+                $i++;
+                continue;
+            }
+            if ($item < 9 || $item > 19) {
+                $i++;
+                continue;
+            }
+            $ln = \ord($buf[$i + 1]) | (\ord($buf[$i + 2]) << 8);
+            $p = $i + 3;
+            $i = $p + $ln;
+            switch ($item) {
+                case 9:
+                    $index = self::leInt($buf, $p, $ln);
+                    $col = $index <= $count ? ($list[$index] = new Column()) : null;
+                    break;
+                case 11:
+                    if ($col) {
+                        $t = self::leInt($buf, $p, $ln);
+                        $col->type = $t & ~1;
+                    }
+                    break;
+                case 12:
+                    if ($col) {
+                        $col->subType = self::leInt($buf, $p, $ln);
+                    }
+                    break;
+                case 13:
+                    if ($col) {
+                        $col->scale = self::leInt($buf, $p, $ln);
+                    }
+                    break;
+                case 14:
+                    if ($col) {
+                        $col->length = self::leInt($buf, $p, $ln);
+                    }
+                    break;
+                case 15:
+                    if ($col) {
+                        $col->nullable = self::leInt($buf, $p, $ln) !== 0;
+                    }
+                    break;
+                case 16:
+                    if ($col) {
+                        $col->name = substr($buf, $p, $ln);
+                    }
+                    break;
+                case 17:
+                    if ($col) {
+                        $col->relation = substr($buf, $p, $ln);
+                    }
+                    break;
+                case 18:
+                    if ($col) {
+                        $col->owner = substr($buf, $p, $ln);
+                    }
+                    break;
+                case 19:
+                    if ($col) {
+                        $col->alias = substr($buf, $p, $ln);
+                    }
+                    break;
+            }
+        }
+        return 0;
+    }
+
+    private static function leInt(string $buf, int $p, int $ln): int
+    {
+        $v = 0;
+        for ($i = $ln - 1; $i >= 0; $i--) {
+            $v = ($v << 8) | \ord($buf[$p + $i]);
+        }
+        if ($ln === 4 && $v > 0x7FFFFFFF) {
+            $v -= 0x100000000;
+        }
+        return $v;
+    }
+
+    private static function xdr(string $s): string
+    {
+        $n = \strlen($s);
+        return pack('N', $n) . $s . str_repeat("\0", (4 - $n) & 3);
+    }
+
+    private function setUpColumns(): void
+    {
+        $blr = '';
+        $rowLen = 0;
+        foreach ($this->columns as $i => $c) {
+            $len = $c->length;
+            $scale = \chr($c->scale & 0xFF);
+            $extra = 0;
+            switch ($c->type) {
+                case Column::SQL_VARYING:
+                    $blr .= "\x26" . pack('v2', $c->subType & 0xFF, $len); // blr_varying2: with its character set
+                    $kind = self::K_VARYING;
+                    $wire = -1;
+                    $rowLen += $len + 4;
+                    break;
+                case Column::SQL_TEXT:
+                    $blr .= "\x0f" . pack('v2', $c->subType & 0xFF, $len); // blr_text2
+                    $wire = $len;
+                    $width = Connection::charsetWidthById($c->subType);
+                    if ($width > 2) { // UTF8, UNICODE_FSS (and GB18030, counted as if it were UTF-8)
+                        $kind = self::K_TEXT_MB;
+                        $extra = intdiv($len, $width);
+                    } else {
+                        $kind = self::K_TEXT;
+                    }
+                    break;
+                case Column::SQL_SHORT:
+                    $blr .= "\x07" . $scale;
+                    $kind = $c->scale ? self::K_INT32_SCALED : self::K_INT32;
+                    $extra = -$c->scale;
+                    $wire = 4;
+                    break;
+                case Column::SQL_LONG:
+                    $blr .= "\x08" . $scale;
+                    $kind = $c->scale ? self::K_INT32_SCALED : self::K_INT32;
+                    $extra = -$c->scale;
+                    $wire = 4;
+                    break;
+                case Column::SQL_INT64:
+                    $blr .= "\x10" . $scale;
+                    $kind = $c->scale ? self::K_INT64_SCALED : self::K_INT64;
+                    $extra = -$c->scale;
+                    $wire = 8;
+                    break;
+                case Column::SQL_INT128:
+                    $blr .= "\x1a" . $scale;
+                    $kind = self::K_INT128;
+                    $extra = -$c->scale;
+                    $wire = 16;
+                    break;
+                case Column::SQL_FLOAT:
+                    $blr .= "\x0a";
+                    $kind = self::K_FLOAT;
+                    $wire = 4;
+                    break;
+                case Column::SQL_DOUBLE:
+                case Column::SQL_D_FLOAT:
+                    $blr .= "\x1b";
+                    $kind = self::K_DOUBLE;
+                    $wire = 8;
+                    break;
+                case Column::SQL_DATE:
+                    $blr .= "\x0c";
+                    $kind = self::K_DATE;
+                    $wire = 4;
+                    break;
+                case Column::SQL_TIME:
+                    $blr .= "\x0d";
+                    $kind = self::K_TIME;
+                    $wire = 4;
+                    break;
+                case Column::SQL_TIMESTAMP:
+                    $blr .= "\x23";
+                    $kind = self::K_TIMESTAMP;
+                    $wire = 8;
+                    break;
+                case Column::SQL_BLOB:
+                    $blr .= "\x09\x00";
+                    $kind = self::K_BLOB;
+                    $wire = 8;
+                    $this->blobCols[] = $i;
+                    break;
+                case Column::SQL_ARRAY:
+                case Column::SQL_QUAD:
+                    $blr .= "\x09\x00";
+                    $kind = self::K_RAW;
+                    $wire = 8;
+                    break;
+                case Column::SQL_BOOLEAN:
+                    $blr .= "\x17";
+                    $kind = self::K_BOOLEAN;
+                    $wire = 1;
+                    break;
+                case Column::SQL_TIME_TZ:
+                    $blr .= "\x1c";
+                    $kind = self::K_RAW;
+                    $wire = 8;
+                    break;
+                case Column::SQL_TIMESTAMP_TZ:
+                    $blr .= "\x1d";
+                    $kind = self::K_RAW;
+                    $wire = 12;
+                    break;
+                case Column::SQL_DEC64:
+                    $blr .= "\x18";
+                    $kind = self::K_RAW;
+                    $wire = 8;
+                    break;
+                case Column::SQL_DEC128:
+                    $blr .= "\x19";
+                    $kind = self::K_RAW;
+                    $wire = 16;
+                    break;
+                case Column::SQL_NULL:
+                    $blr .= "\x0e\x00\x00";
+                    $kind = self::K_TEXT;
+                    $wire = 0;
+                    break;
+                default:
+                    throw new FirebirdException("Column " . ($i + 1) . " has SQL type {$c->type}, which this driver does not know");
+            }
+            $blr .= "\x07\x00";
+            $this->kinds[] = $kind;
+            $this->lens[] = $wire;
+            $this->extra[] = $extra;
+            if ($wire > 0) {
+                $rowLen += ($wire + 3) & ~3;
+            }
+        }
+        $count = \count($this->columns);
+        if ($count > 0) {
+            $this->outBlr = "\x05\x02\x04\x00" . pack('v', $count * 2) . $blr . "\xff\x4c";
+            $this->nullBytes = ($count + 7) >> 3;
+            $this->nullAligned = ($this->nullBytes + 3) & ~3;
+            if ($this->fetchSize <= 0) {
+                // about 256 KB of rows per round trip
+                $this->fetchSize = max(50, min(2000, intdiv(262144, max(1, $rowLen + $this->nullAligned + 12))));
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ execute
+
+    /**
+     * Execute the statement.
+     *
+     * @param int               $tr        transaction handle
+     * @param array<int,mixed>  $params    positional parameter values (0-based list)
+     * @param bool              $wantCount ask for the affected row count in the same round trip
+     */
+    public function execute(int $tr, array $params = [], bool $wantCount = false): void
+    {
+        if ($this->handle === -1) {
+            throw new FirebirdException('The statement has been freed', [335544485], -901, 'HY000');
+        }
+        $conn = $this->conn;
+        $ch = $conn->ch;
+        $nParams = \count($this->params);
+        if (\count($params) !== $nParams) {
+            throw new FirebirdException(
+                "Dynamic SQL Error\nSQL error code = -804\nIncorrect values within SQLDA structure\nthe statement has $nParams parameters, " . \count($params) . ' given',
+                [335544569, 335544436, 335544583],
+                -804,
+                '07002'
+            );
+        }
+        if ($nParams > 0) {
+            // may create BLOBs, each a round trip of its own, so it comes before anything is queued
+            [$blr, $values] = $this->encodeParams($tr, array_values($params));
+            $input = pack('N', \strlen($blr)) . $blr . str_repeat("\0", (4 - \strlen($blr)) & 3) . "\0\0\0\0\0\0\0\1" . $values;
+        } else {
+            $input = "\0\0\0\0\0\0\0\0\0\0\0\0";
+        }
+        $this->tr = $tr;
+        $this->rows = [];
+        $this->rowPos = 0;
+        $this->rowCount = 0;
+        $this->affected = null;
+        $timeout = $conn->protocol >= 16 ? "\0\0\0\0" : '';
+        $pending = 0;
+        if ($this->cursorOpen) {
+            $ch->write(pack('N3', self::OP_FREE_STATEMENT, $this->handle, 1));
+            $conn->lazy++;
+            $this->cursorOpen = false;
+        }
+        $this->eof = true;
+
+        if ($this->type === self::TYPE_EXEC_PROCEDURE) {
+            $ch->write(pack('N3', self::OP_EXECUTE2, $this->handle, $tr) . $input
+                . self::xdr($this->outBlr) . "\0\0\0\0" . $timeout);
+            $op = $conn->nextOp();
+            if ($op === self::OP_SQL_RESPONSE) {
+                if ($ch->readInt() > 0 && $this->columns) {
+                    $this->rows[] = $this->readRow();
+                }
+                $conn->response();
+            } elseif ($op === self::OP_RESPONSE) {
+                $conn->parseResponse();
+            } else {
+                $ch->close();
+                throw new FirebirdException("Protocol error: unexpected operation $op after op_execute2");
+            }
+            return;
+        }
+
+        $isSelect = $this->type === self::TYPE_SELECT || $this->type === self::TYPE_SELECT_FOR_UPD;
+        $packet = pack('N3', self::OP_EXECUTE, $this->handle, $tr) . $input . $timeout;
+        if ($isSelect && $this->columns) {
+            $packet .= pack('N2', self::OP_FETCH, $this->handle) . self::xdr($this->outBlr) . pack('N2', 0, $this->fetchSize);
+            $pending = 1;
+        } elseif ($wantCount) {
+            $packet .= pack('N3', self::OP_INFO_SQL, $this->handle, 0) . "\0\0\0\1\x17\0\0\0" . pack('N', 64);
+            $pending = 1;
+        }
+        $ch->write($packet);
+        try {
+            $conn->response();
+        } catch (FirebirdException $e) {
+            $conn->lazy += $pending;   // the reply to the request sent along is an error too: skip it
+            throw $e;
+        }
+        if ($isSelect && $this->columns) {
+            $this->cursorOpen = true;
+            $this->eof = false;
+            $this->readBatch();
+        } elseif ($wantCount) {
+            $this->affected = $this->parseRecords($conn->response()[2]);
+        }
+    }
+
+    /**
+     * Number of rows changed by the last execute (INSERT, UPDATE, DELETE, MERGE).
+     * Costs a round trip unless execute() was called with $wantCount.
+     */
+    public function affectedRows(): int
+    {
+        if ($this->affected === null) {
+            if ($this->handle === -1) {
+                return 0;
+            }
+            $this->conn->ch->write(pack('N3', self::OP_INFO_SQL, $this->handle, 0) . "\0\0\0\1\x17\0\0\0" . pack('N', 64));
+            $this->affected = $this->parseRecords($this->conn->response()[2]);
+        }
+        return $this->affected;
+    }
+
+    private function parseRecords(string $buf): int
+    {
+        $n = \strlen($buf);
+        if ($n < 3 || \ord($buf[0]) !== 0x17) {
+            return 0;
+        }
+        $counts = [13 => 0, 14 => 0, 15 => 0, 16 => 0];
+        for ($p = 3; $p + 3 <= $n;) {
+            $item = \ord($buf[$p]);
+            if ($item === 1) {
+                break;
+            }
+            $ln = \ord($buf[$p + 1]) | (\ord($buf[$p + 2]) << 8);
+            $counts[$item] = self::leInt($buf, $p + 3, $ln);
+            $p += 3 + $ln;
+        }
+        if ($this->type === self::TYPE_SELECT || $this->type === self::TYPE_SELECT_FOR_UPD) {
+            return $counts[13];
+        }
+        return $counts[14] + $counts[15] + $counts[16];
+    }
+
+    /**
+     * @param list<mixed> $params
+     * @return array{0:string,1:string} BLR message description and the message
+     */
+    private function encodeParams(int $tr, array $params): array
+    {
+        $n = \count($params);
+        $blr = "\x05\x02\x04\x00" . pack('v', $n * 2);
+        $nullBytes = (($n + 7) >> 3);
+        $nulls = array_fill(0, ($nullBytes + 3) & ~3, 0);
+        $values = '';
+        foreach ($params as $i => $v) {
+            $target = $this->params[$i];
+            if ($v === null) {
+                $nulls[$i >> 3] |= 1 << ($i & 7);
+                $blr .= "\x0e\x00\x00\x07\x00";
+                continue;
+            }
+            if (\is_bool($v)) {
+                if ($target->type === Column::SQL_BOOLEAN) {
+                    $blr .= "\x17\x07\x00";
+                    $values .= $v ? "\x01\0\0\0" : "\0\0\0\0";
+                    continue;
+                }
+                $v = (int) $v;
+            }
+            if (\is_int($v)) {
+                $blr .= "\x10\x00\x07\x00";
+                $values .= pack('J', $v);
+                continue;
+            }
+            if (\is_float($v)) {
+                $blr .= "\x1b\x07\x00";
+                $values .= pack('E', $v);
+                continue;
+            }
+            if ($v instanceof BlobId) {
+                $blr .= "\x09\x00\x07\x00";
+                $values .= $v->id;
+                continue;
+            }
+            if ($v instanceof \DateTimeInterface) {
+                $v = $target->type === Column::SQL_DATE ? $v->format('Y-m-d')
+                    : ($target->type === Column::SQL_TIME ? $v->format('H:i:s.u') : $v->format('Y-m-d H:i:s.u'));
+                $v = preg_replace('/(\.\d{4})\d\d$/', '$1', $v);
+            } elseif (\is_resource($v)) {
+                $v = stream_get_contents($v);
+            } elseif (!\is_string($v)) {
+                $v = (string) $v;
+            }
+            $len = \strlen($v);
+            if ($target->type === Column::SQL_BLOB || $len > 32765) {
+                $blr .= "\x09\x00\x07\x00";
+                $values .= $this->conn->writeBlob($tr, $v);
+                continue;
+            }
+            if ($target->type === Column::SQL_TEXT || $target->type === Column::SQL_VARYING) {
+                // blr_text2: character set as described for the parameter (so OCTETS stays binary)
+                $blr .= "\x0f" . pack('v', $target->subType & 0xFF) . pack('v', $len) . "\x07\x00";
+            } else {
+                $blr .= "\x0e" . pack('v', $len) . "\x07\x00";
+            }
+            $values .= ($len & 3) ? $v . str_repeat("\0", 4 - ($len & 3)) : $v;
+        }
+        return [$blr . "\xff\x4c", pack('C*', ...$nulls) . $values];
+    }
+
+    // ------------------------------------------------------------------ fetch
+
+    /** The next row as a 0-based list, or null when there are no more rows. */
+    public function fetch(): ?array
+    {
+        if ($this->rowPos >= $this->rowCount) {
+            if ($this->eof && $this->type !== self::TYPE_EXEC_PROCEDURE) {
+                return null;
+            }
+            if ($this->type === self::TYPE_EXEC_PROCEDURE) {
+                if ($this->rowPos >= \count($this->rows)) {
+                    return null;
+                }
+                $this->rowCount = \count($this->rows);
+            } else {
+                $this->conn->ch->write(pack('N2', self::OP_FETCH, $this->handle) . self::xdr($this->outBlr) . pack('N2', 0, $this->fetchSize));
+                $this->readBatch();
+                if ($this->rowCount === 0) {
+                    return null;
+                }
+            }
+        }
+        $row = $this->rows[$this->rowPos];
+        $this->rows[$this->rowPos++] = null;
+        if ($this->blobCols) {
+            $fetch = $this->fetchBlobs;
+            foreach ($this->blobCols as $i) {
+                if ($row[$i] !== null) {
+                    $row[$i] = $fetch ? $this->conn->readBlob($this->tr, $row[$i]) : new BlobId($row[$i]);
+                }
+            }
+        }
+        return $row;
+    }
+
+    /** @return list<array<int,mixed>> all remaining rows */
+    public function fetchAll(): array
+    {
+        $out = [];
+        if (!$this->blobCols && $this->type !== self::TYPE_EXEC_PROCEDURE) {
+            // no per-row work: hand out the batches as they are
+            while (true) {
+                if ($this->rowPos < $this->rowCount) {
+                    $out[] = $this->rowPos === 0 ? $this->rows : \array_slice($this->rows, $this->rowPos);
+                    $this->rows = [];
+                    $this->rowPos = $this->rowCount = 0;
+                }
+                if ($this->eof) {
+                    break;
+                }
+                $this->conn->ch->write(pack('N2', self::OP_FETCH, $this->handle) . self::xdr($this->outBlr) . pack('N2', 0, $this->fetchSize));
+                $this->readBatch();
+            }
+            return $out ? (\count($out) === 1 ? $out[0] : array_merge(...$out)) : [];
+        }
+        while (($row = $this->fetch()) !== null) {
+            $out[] = $row;
+        }
+        return $out;
+    }
+
+    /** True when a cursor is open and rows may remain. */
+    public function hasCursor(): bool
+    {
+        return $this->cursorOpen;
+    }
+
+    /** Read the replies to one op_fetch. */
+    private function readBatch(): void
+    {
+        $conn = $this->conn;
+        $ch = $conn->ch;
+        $rows = [];
+        while (true) {
+            $op = $conn->nextOp();
+            if ($op !== self::OP_FETCH_RESPONSE) {
+                $this->eof = true;
+                $this->rows = [];
+                $this->rowPos = $this->rowCount = 0;
+                if ($op === self::OP_RESPONSE) {
+                    $conn->parseResponse();
+                }
+                $ch->close();
+                throw new FirebirdException("Protocol error: unexpected operation $op while fetching");
+            }
+            if ($ch->pos + 8 > \strlen($ch->buf)) {
+                $ch->fill(8);
+            }
+            $status = unpack('N', $ch->buf, $ch->pos)[1];
+            $count = unpack('N', $ch->buf, $ch->pos + 4)[1];
+            $ch->pos += 8;
+            if ($count === 0) {
+                if ($status === 100) {
+                    $this->eof = true;
+                }
+                break;
+            }
+            $rows[] = $this->readRow();
+        }
+        $this->rows = $rows;
+        $this->rowPos = 0;
+        $this->rowCount = \count($rows);
+    }
+
+    /** Decode one row at the channel's read position. */
+    private function readRow(): array
+    {
+        $ch = $this->conn->ch;
+        $buf = &$ch->buf;
+        $pos = $ch->pos;
+        $end = \strlen($buf);
+        $kinds = $this->kinds;
+        $lens = $this->lens;
+
+        $n = $this->nullAligned;
+        if ($pos + $n > $end) {
+            $ch->pos = $pos;
+            $ch->fill($n);
+            $pos = 0;
+            $end = \strlen($buf);
+        }
+        $nullPos = $pos;
+        $nulls = substr($buf, $pos, $this->nullBytes);
+        $anyNull = trim($nulls, "\0") !== '';
+        $pos += $n;
+
+        $row = [];
+        foreach ($kinds as $i => $kind) {
+            if ($anyNull && (\ord($nulls[$i >> 3]) >> ($i & 7)) & 1) {
+                $row[] = null;
+                continue;
+            }
+            if ($kind === 1) { // K_VARYING
+                if ($pos + 4 > $end) {
+                    $ch->pos = $pos;
+                    $ch->fill(4);
+                    $pos = 0;
+                    $end = \strlen($buf);
+                }
+                $ln = unpack('N', $buf, $pos)[1];
+                $pos += 4;
+                $al = ($ln + 3) & ~3;
+                if ($pos + $al > $end) {
+                    $ch->pos = $pos;
+                    $ch->fill($al);
+                    $pos = 0;
+                    $end = \strlen($buf);
+                }
+                $row[] = substr($buf, $pos, $ln);
+                $pos += $al;
+                continue;
+            }
+            $ln = $lens[$i];
+            $al = ($ln + 3) & ~3;
+            if ($pos + $al > $end) {
+                $ch->pos = $pos;
+                $ch->fill($al);
+                $pos = 0;
+                $end = \strlen($buf);
+            }
+            switch ($kind) {
+                case 2: // K_INT32
+                    $v = unpack('N', $buf, $pos)[1];
+                    $row[] = $v > 0x7FFFFFFF ? $v - 0x100000000 : $v;
+                    break;
+                case 4: // K_INT64
+                    $row[] = unpack('J', $buf, $pos)[1];
+                    break;
+                case 0: // K_TEXT
+                    $row[] = substr($buf, $pos, $ln);
+                    break;
+                case 7: // K_DOUBLE
+                    $row[] = unpack('E', $buf, $pos)[1];
+                    break;
+                case 10: // K_TIMESTAMP
+                    $d = unpack('N2', $buf, $pos);
+                    $t = $d[2];
+                    if ($d[1] > 0x7FFFFFFF) {
+                        $d[1] -= 0x100000000;
+                    }
+                    $s = intdiv($t, 10000);
+                    $v = ($this->dateCache[$d[1]] ?? $this->date($d[1]))
+                        . sprintf(' %02d:%02d:%02d', intdiv($s, 3600), intdiv($s, 60) % 60, $s % 60);
+                    if ($this->fractionDigits > 0) {
+                        $v .= '.' . substr(sprintf('%04d', $t % 10000), 0, $this->fractionDigits);
+                    }
+                    $row[] = $v;
+                    break;
+                case 8: // K_DATE
+                    $d = unpack('N', $buf, $pos)[1];
+                    if ($d > 0x7FFFFFFF) {
+                        $d -= 0x100000000;
+                    }
+                    $row[] = $this->dateCache[$d] ?? $this->date($d);
+                    break;
+                case 9: // K_TIME
+                    $t = unpack('N', $buf, $pos)[1];
+                    $s = intdiv($t, 10000);
+                    $v = sprintf('%02d:%02d:%02d', intdiv($s, 3600), intdiv($s, 60) % 60, $s % 60);
+                    if ($this->fractionDigits > 0) {
+                        $v .= '.' . substr(sprintf('%04d', $t % 10000), 0, $this->fractionDigits);
+                    }
+                    $row[] = $v;
+                    break;
+                case 3: // K_INT32_SCALED
+                    $v = unpack('N', $buf, $pos)[1];
+                    $row[] = self::scaled($v > 0x7FFFFFFF ? $v - 0x100000000 : $v, $this->extra[$i]);
+                    break;
+                case 5: // K_INT64_SCALED
+                    $row[] = self::scaled(unpack('J', $buf, $pos)[1], $this->extra[$i]);
+                    break;
+                case 12: // K_BOOLEAN
+                    $row[] = $buf[$pos] !== "\0";
+                    break;
+                case 6: // K_FLOAT
+                    $row[] = unpack('G', $buf, $pos)[1];
+                    break;
+                case 15: // K_TEXT_MB: CHAR(n) of a multi-byte character set arrives padded to n * width bytes
+                    $v = rtrim(substr($buf, $pos, $ln), ' ');
+                    // characters = bytes that are not UTF-8 continuation bytes
+                    $chars = \strlen(preg_replace('/[\x80-\xBF]+/', '', $v) ?? $v);
+                    $row[] = $chars < $this->extra[$i] ? $v . str_repeat(' ', $this->extra[$i] - $chars) : $v;
+                    break;
+                case 13: // K_INT128
+                    $row[] = self::int128(substr($buf, $pos, 16), $this->extra[$i]);
+                    break;
+                default: // K_BLOB (its id), K_RAW
+                    $row[] = substr($buf, $pos, $ln);
+            }
+            $pos += $al;
+        }
+        $ch->pos = $pos;
+        return $row;
+    }
+
+    private function date(int $n): string
+    {
+        // Modified Julian day number to a calendar date
+        $nday = $n + 678882;
+        $century = intdiv(4 * $nday - 1, 146097);
+        $nday = 4 * $nday - 1 - 146097 * $century;
+        $day = intdiv($nday, 4);
+        $nday = intdiv(4 * $day + 3, 1461);
+        $day = 4 * $day + 3 - 1461 * $nday;
+        $day = intdiv($day + 4, 4);
+        $month = intdiv(5 * $day - 3, 153);
+        $day = 5 * $day - 3 - 153 * $month;
+        $day = intdiv($day + 5, 5);
+        $year = 100 * $century + $nday;
+        if ($month < 10) {
+            $month += 3;
+        } else {
+            $month -= 9;
+            $year++;
+        }
+        if (\count($this->dateCache) > 4096) {
+            $this->dateCache = [];
+        }
+        return $this->dateCache[$n] = sprintf('%04d-%02d-%02d', $year, $month, $day);
+    }
+
+    /** An integer and a count of decimal places as a decimal string. */
+    private static function scaled(int $v, int $places): string
+    {
+        if ($places <= 0) {
+            return $v . str_repeat('0', -$places);
+        }
+        if ($v < 0) {
+            $s = substr((string) $v, 1);
+            $sign = '-';
+        } else {
+            $s = (string) $v;
+            $sign = '';
+        }
+        $ln = \strlen($s);
+        if ($ln <= $places) {
+            $s = str_repeat('0', $places - $ln + 1) . $s;
+            $ln = $places + 1;
+        }
+        return $sign . substr($s, 0, $ln - $places) . '.' . substr($s, $ln - $places);
+    }
+
+    /** A big-endian two's complement 128-bit integer as a decimal string. */
+    private static function int128(string $bytes, int $places): string
+    {
+        $neg = (\ord($bytes[0]) & 0x80) !== 0;
+        if ($neg) {
+            $bytes = ~$bytes;
+        }
+        $limbs = array_values(unpack('n8', $bytes));
+        if ($neg) {
+            for ($i = 7; $i >= 0; $i--) {
+                if (++$limbs[$i] <= 0xFFFF) {
+                    break;
+                }
+                $limbs[$i] = 0;
+            }
+        }
+        $digits = '';
+        while (true) {
+            $rem = 0;
+            $zero = true;
+            for ($i = 0; $i < 8; $i++) {
+                $cur = ($rem << 16) | $limbs[$i];
+                $limbs[$i] = intdiv($cur, 10000);
+                $rem = $cur % 10000;
+                if ($limbs[$i] !== 0) {
+                    $zero = false;
+                }
+            }
+            if ($zero) {
+                $digits = $rem . $digits;
+                break;
+            }
+            $digits = sprintf('%04d', $rem) . $digits;
+        }
+        if ($places > 0) {
+            $ln = \strlen($digits);
+            if ($ln <= $places) {
+                $digits = str_repeat('0', $places - $ln + 1) . $digits;
+                $ln = $places + 1;
+            }
+            $digits = substr($digits, 0, $ln - $places) . '.' . substr($digits, $ln - $places);
+        }
+        return ($neg ? '-' : '') . $digits;
+    }
+
+    // ------------------------------------------------------------------ close
+
+    /** Close the cursor, if one is open; the statement stays prepared. */
+    public function closeCursor(): void
+    {
+        $this->rows = [];
+        $this->rowPos = $this->rowCount = 0;
+        $this->eof = true;
+        if ($this->cursorOpen && $this->handle !== -1 && $this->conn->isOpen()) {
+            $this->conn->ch->write(pack('N3', self::OP_FREE_STATEMENT, $this->handle, 1));
+            $this->conn->lazy++;
+        }
+        $this->cursorOpen = false;
+    }
+
+    /**
+     * Tell the statement that its transaction ended: the server has closed the cursor.
+     *
+     * @internal
+     */
+    public function cursorGone(): void
+    {
+        $this->cursorOpen = false;
+        $this->eof = true;
+    }
+
+    /** Free the statement on the server. */
+    public function free(): void
+    {
+        if ($this->handle !== -1) {
+            $h = $this->handle;
+            $this->handle = -1;
+            $this->cursorOpen = false;
+            $this->rows = [];
+            if ($this->conn->isOpen()) {
+                $this->conn->ch->write(pack('N3', self::OP_FREE_STATEMENT, $h, 2));
+                $this->conn->lazy++;
+            }
+        }
+    }
+}

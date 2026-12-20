@@ -1,0 +1,921 @@
+<?php
+
+declare(strict_types=1);
+
+namespace FirebirdPure;
+
+use FirebirdPure\Wire\Arc4;
+use FirebirdPure\Wire\ChaCha;
+use FirebirdPure\Wire\Channel;
+use FirebirdPure\Wire\Srp;
+
+/**
+ * One attachment to a Firebird database, speaking the Firebird wire protocol
+ * (versions 13 to 17, that is Firebird 3.0 and newer) over TCP.
+ *
+ * This is the low-level API the PDO-style and ibase-style wrappers are built on.
+ * Transactions are plain integer handles.
+ */
+final class Connection
+{
+    // operations
+    private const OP_CONNECT = 1;
+    private const OP_ACCEPT = 3;
+    private const OP_REJECT = 4;
+    private const OP_RESPONSE = 9;
+    private const OP_ATTACH = 19;
+    private const OP_CREATE = 20;
+    private const OP_DETACH = 21;
+    private const OP_TRANSACTION = 29;
+    private const OP_COMMIT = 30;
+    private const OP_ROLLBACK = 31;
+    private const OP_GET_SEGMENT = 36;
+    private const OP_PUT_SEGMENT = 37;
+    private const OP_CANCEL_BLOB = 38;
+    private const OP_CLOSE_BLOB = 39;
+    private const OP_INFO_DATABASE = 40;
+    private const OP_INFO_BLOB = 43;
+    private const OP_COMMIT_RETAINING = 50;
+    private const OP_OPEN_BLOB2 = 56;
+    private const OP_CREATE_BLOB2 = 57;
+    private const OP_DUMMY = 71;
+    private const OP_DROP_DATABASE = 81;
+    private const OP_ROLLBACK_RETAINING = 86;
+    private const OP_CONT_AUTH = 92;
+    private const OP_PING = 93;
+    private const OP_ACCEPT_DATA = 94;
+    private const OP_CRYPT = 96;
+    private const OP_COND_ACCEPT = 98;
+
+    private const CNCT_USER = 1;
+    private const CNCT_HOST = 4;
+    private const CNCT_USER_VERIFICATION = 6;
+    private const CNCT_SPECIFIC_DATA = 7;
+    private const CNCT_PLUGIN_NAME = 8;
+    private const CNCT_LOGIN = 9;
+    private const CNCT_PLUGIN_LIST = 10;
+    private const CNCT_CLIENT_CRYPT = 11;
+
+    private const DPB_PAGE_SIZE = 4;
+    private const DPB_FORCE_WRITE = 24;
+    private const DPB_USER_NAME = 28;
+    private const DPB_LC_CTYPE = 48;
+    private const DPB_OVERWRITE = 54;
+    private const DPB_SQL_ROLE_NAME = 60;
+    private const DPB_SQL_DIALECT = 63;
+    private const DPB_SET_DB_CHARSET = 68;
+    private const DPB_PROCESS_ID = 71;
+    private const DPB_PROCESS_NAME = 74;
+    private const DPB_SPECIFIC_AUTH_DATA = 84;
+    private const DPB_SESSION_TIME_ZONE = 91;
+    private const DPB_SET_BIND = 93;
+
+    public const TPB_VERSION3 = 3;
+    public const TPB_CONSISTENCY = 1;
+    public const TPB_CONCURRENCY = 2;
+    public const TPB_WAIT = 6;
+    public const TPB_NOWAIT = 7;
+    public const TPB_READ = 8;
+    public const TPB_WRITE = 9;
+    public const TPB_READ_COMMITTED = 15;
+    public const TPB_REC_VERSION = 17;
+    public const TPB_NO_REC_VERSION = 18;
+    public const TPB_LOCK_TIMEOUT = 21;
+
+    /** Largest segment sent in one op_put_segment, and asked for in one op_get_segment */
+    private const BLOB_SEGMENT = 65535;
+
+    /** @internal */
+    public Channel $ch;
+    /** Protocol version the server accepted (13 to 17) */
+    public int $protocol = 0;
+    /** Name of the wire encryption plugin in use, or null */
+    public ?string $cryptPlugin = null;
+    /** Name of the authentication plugin used */
+    public string $authPlugin = '';
+    /** Connection character set as given to the server */
+    public string $charset;
+    /** Bytes per character of the connection character set */
+    public int $charsetWidth = 1;
+
+    /**
+     * Replies the server still owes for requests whose result nobody waits for
+     * (freeing a statement, closing a BLOB). They are read and dropped before the
+     * next reply that matters.
+     *
+     * @internal
+     */
+    public int $lazy = 0;
+
+    private int $dbHandle = -1;
+    private ?string $serverVersion = null;
+    /** @var array<int,string>|null */
+    private static ?array $messages = null;
+
+    /**
+     * Connect and attach to (or create) a database.
+     *
+     * Options:
+     *  - host (default "localhost"), port (default 3050), database (path or alias on the server)
+     *  - user, password, role
+     *  - charset (default "UTF8")
+     *  - wireCrypt: true (default: encrypt when the server offers a plugin we have), false (never)
+     *  - cryptPlugin: force "ChaCha64", "ChaCha" or "Arc4"
+     *  - authPlugin: "Srp256" (default) or "Srp"
+     *  - timeout: seconds for connecting and for every read (default: none)
+     *  - create: true to create the database instead of attaching; pageSize (default 8192)
+     *  - timeZone: session time zone (Firebird 4+)
+     *  - nativeTypes: false (default) asks a Firebird 4+ server to send DECFLOAT and the
+     *    WITH TIME ZONE types as VARCHAR; true leaves them as they are (their raw bytes are returned)
+     *
+     * @param array<string,mixed> $options
+     */
+    public function __construct(array $options)
+    {
+        $host = (string) ($options['host'] ?? 'localhost');
+        $port = (int) ($options['port'] ?? 3050);
+        $database = (string) ($options['database'] ?? '');
+        $user = (string) ($options['user'] ?? '');
+        $password = (string) ($options['password'] ?? '');
+        $this->charset = strtoupper((string) ($options['charset'] ?? 'UTF8')) ?: 'NONE';
+        $this->charsetWidth = self::charsetWidthByName($this->charset);
+        $wireCrypt = (bool) ($options['wireCrypt'] ?? true);
+        $authPlugin = (string) ($options['authPlugin'] ?? 'Srp256');
+        if ($authPlugin !== 'Srp256' && $authPlugin !== 'Srp') {
+            throw new \InvalidArgumentException("Unsupported authentication plugin '$authPlugin' (Srp256 and Srp are implemented)");
+        }
+        if ($database === '') {
+            throw new \InvalidArgumentException('No database given');
+        }
+
+        $this->ch = new Channel($host, $port, (float) ($options['timeout'] ?? 0));
+        try {
+            $authData = $this->handshake($database, $user, $password, $authPlugin, $wireCrypt, $options['cryptPlugin'] ?? null);
+            $this->attach($database, $user, $authData, $options);
+        } catch (\Throwable $e) {
+            $this->ch->close();
+            throw $e;
+        }
+    }
+
+    public function __destruct()
+    {
+        try {
+            $this->close();
+        } catch (\Throwable $e) {
+        }
+    }
+
+    // ------------------------------------------------------------------ connect
+
+    private static function xdrBytes(string $s): string
+    {
+        $n = \strlen($s);
+        return pack('N', $n) . $s . str_repeat("\0", (4 - $n) & 3);
+    }
+
+    private function handshake(string $database, string $user, string $password, string $authPlugin, bool $wireCrypt, ?string $forcePlugin): ?string
+    {
+        $ch = $this->ch;
+        $srp = new Srp();
+        $pluginList = 'Srp256,Srp';
+
+        $param = static fn (int $k, string $v): string => \chr($k) . \chr(\strlen($v)) . $v;
+        $specific = $srp->publicKeyHex();
+        $uid = $param(self::CNCT_LOGIN, $user)
+            . $param(self::CNCT_PLUGIN_NAME, $authPlugin)
+            . $param(self::CNCT_PLUGIN_LIST, $pluginList);
+        $i = 0;
+        foreach (str_split($specific, 254) as $part) {
+            $uid .= \chr(self::CNCT_SPECIFIC_DATA) . \chr(\strlen($part) + 1) . \chr($i++) . $part;
+        }
+        $uid .= $param(self::CNCT_CLIENT_CRYPT, $wireCrypt ? "\x01\0\0\0" : "\0\0\0\0")
+            . $param(self::CNCT_USER, substr((string) (getenv('USER') ?: getenv('USERNAME') ?: 'php'), 0, 255))
+            . $param(self::CNCT_HOST, substr((string) (gethostname() ?: 'localhost'), 0, 255))
+            . $param(self::CNCT_USER_VERIFICATION, '');
+
+        $versions = [13, 14, 15, 16, 17];
+        $packet = pack('N4', self::OP_CONNECT, self::OP_ATTACH, 3, 1)
+            . self::xdrBytes($database)
+            . pack('N', \count($versions))
+            . self::xdrBytes($uid);
+        foreach ($versions as $w => $v) {
+            // version, architecture (generic), minimum type, maximum type (lazy send), weight
+            $packet .= pack('N5', 0xFFFF8000 | $v, 1, 0, 5, ($w + 1) * 2);
+        }
+        $ch->write($packet);
+
+        do {
+            $op = $ch->readInt();
+        } while ($op === self::OP_DUMMY);
+        if ($op === self::OP_REJECT) {
+            throw new FirebirdException('Connection rejected by remote interface', [335544421], -923, '08004');
+        }
+        if ($op === self::OP_RESPONSE) {
+            $this->parseResponse();
+            throw new FirebirdException('Unexpected reply to op_connect');
+        }
+        if ($op !== self::OP_ACCEPT && $op !== self::OP_ACCEPT_DATA && $op !== self::OP_COND_ACCEPT) {
+            throw new FirebirdException("Unexpected reply to op_connect: operation $op");
+        }
+        $this->protocol = $ch->readInt() & 0xFF;
+        $ch->readInt(); // architecture
+        $acceptType = $ch->readInt();
+        if ($acceptType & 0x100) {
+            throw new FirebirdException('The server turned wire compression on, which this driver does not implement');
+        }
+        if ($op === self::OP_ACCEPT) {
+            throw new FirebirdException('The server did not start SRP authentication (protocol ' . $this->protocol . ')');
+        }
+
+        $data = $ch->readBuffer();
+        $plugin = $ch->readBuffer();
+        $isAuthenticated = $ch->readInt();
+        $ch->readBuffer(); // keys
+
+        $authData = '';
+        $sessionKey = '';
+        if ($isAuthenticated === 0) {
+            if ($plugin !== 'Srp256' && $plugin !== 'Srp') {
+                throw new FirebirdException(
+                    "The server asks for authentication plugin '$plugin'; this driver implements Srp256 and Srp only",
+                    [335545106],
+                    -902,
+                    '28000'
+                );
+            }
+            if ($data === '') {
+                // the server chose another plugin than the one we started with
+                $ch->write(pack('N', self::OP_CONT_AUTH)
+                    . self::xdrBytes($srp->publicKeyHex()) . self::xdrBytes($plugin)
+                    . self::xdrBytes($pluginList) . self::xdrBytes(''));
+                $op2 = $ch->readInt();
+                if ($op2 === self::OP_RESPONSE) {
+                    $this->parseResponse();
+                }
+                if ($op2 !== self::OP_CONT_AUTH) {
+                    throw new FirebirdException("Unexpected reply during authentication: operation $op2");
+                }
+                $data = $ch->readBuffer();
+                $ch->readBuffer();
+                $ch->readBuffer();
+                $ch->readBuffer();
+            }
+            if ($data === '') {
+                throw new FirebirdException('Your user name and password are not defined. Ask your database administrator to set up a Firebird login.', [335544472], -902, '28000');
+            }
+            if (\strlen($user) > 2 && $user[0] === '"' && substr($user, -1) === '"') {
+                $login = str_replace('""', '"', substr($user, 1, -1));
+            } else {
+                $login = strtoupper($user);
+            }
+            [$proof, $sessionKey] = $srp->proof($login, $password, $data, $plugin === 'Srp256' ? 'sha256' : 'sha1');
+            $authData = bin2hex($proof);
+        }
+        $this->authPlugin = $plugin;
+
+        if ($op === self::OP_COND_ACCEPT) {
+            $ch->write(pack('N', self::OP_CONT_AUTH)
+                . self::xdrBytes($authData) . self::xdrBytes($plugin)
+                . self::xdrBytes($pluginList) . self::xdrBytes(''));
+            $op2 = $ch->readInt();
+            if ($op2 !== self::OP_RESPONSE) {
+                throw new FirebirdException('Your user name and password are not defined. Ask your database administrator to set up a Firebird login.', [335544472], -902, '28000');
+            }
+            [, , $buf] = $this->parseResponse();
+            if ($wireCrypt && $sessionKey !== '') {
+                [$name, $nonce] = self::chooseCrypt($buf, $forcePlugin);
+                if ($name !== null) {
+                    // op_crypt itself goes out in clear; everything after it is encrypted
+                    $ch->write(pack('N', self::OP_CRYPT) . self::xdrBytes($name) . self::xdrBytes('Symmetric'));
+                    $ch->flush();
+                    if ($name === 'Arc4') {
+                        $ch->setCiphers(new Arc4($sessionKey), new Arc4($sessionKey));
+                    } else {
+                        $key = hash('sha256', $sessionKey, true);
+                        $ch->setCiphers(new ChaCha($key, $nonce), new ChaCha($key, $nonce));
+                    }
+                    $this->cryptPlugin = $name;
+                    $this->response();
+                    return null;
+                }
+            }
+        }
+        return $authData === '' ? null : $authData;
+    }
+
+    /** @return array{0:?string,1:?string} plugin name and its nonce */
+    private static function chooseCrypt(string $buf, ?string $force): array
+    {
+        $plugins = [];
+        $nonces = [];
+        $n = \strlen($buf);
+        for ($i = 0; $i + 2 <= $n;) {
+            $tag = \ord($buf[$i]);
+            $ln = \ord($buf[$i + 1]);
+            $v = substr($buf, $i + 2, $ln);
+            $i += 2 + $ln;
+            if ($tag === 1) {
+                $plugins = preg_split('/[\s,;]+/', trim($v), -1, PREG_SPLIT_NO_EMPTY) ?: [];
+            } elseif ($tag === 3) {
+                $z = strpos($v, "\0");
+                if ($z !== false) {
+                    $nonces[substr($v, 0, $z)] = substr($v, $z + 1);
+                }
+            }
+        }
+        $haveOpenssl = \function_exists('openssl_encrypt');
+        foreach ($force !== null ? [$force] : ['ChaCha64', 'ChaCha', 'Arc4'] as $name) {
+            if (!\in_array($name, $plugins, true)) {
+                continue;
+            }
+            if ($name === 'Arc4') {
+                return [$name, null];
+            }
+            if ($haveOpenssl && isset($nonces[$name])) {
+                return [$name, $nonces[$name]];
+            }
+        }
+        if ($force !== null) {
+            throw new FirebirdException("The server does not offer wire encryption plugin '$force' (it offers: " . implode(', ', $plugins) . ')');
+        }
+        return [null, null];
+    }
+
+    /** @param array<string,mixed> $options */
+    private function attach(string $database, string $user, ?string $authData, array $options): void
+    {
+        $item = static function (int $k, string $v): string {
+            if (\strlen($v) > 255) {
+                throw new \InvalidArgumentException('A connection parameter is longer than 255 bytes');
+            }
+            return \chr($k) . \chr(\strlen($v)) . $v;
+        };
+        $create = !empty($options['create']);
+        $dpb = "\x01";
+        if ($create) {
+            $dpb .= $item(self::DPB_SET_DB_CHARSET, $this->charset);
+        }
+        $dpb .= $item(self::DPB_LC_CTYPE, $this->charset) . $item(self::DPB_USER_NAME, $user);
+        if (($options['role'] ?? '') !== '') {
+            $dpb .= $item(self::DPB_SQL_ROLE_NAME, (string) $options['role']);
+        }
+        $dpb .= $item(self::DPB_PROCESS_ID, pack('V', getmypid() ?: 0))
+            . $item(self::DPB_PROCESS_NAME, substr((string) ($_SERVER['argv'][0] ?? \PHP_SAPI), -255));
+        if ($authData !== null) {
+            $dpb .= $item(self::DPB_SPECIFIC_AUTH_DATA, $authData);
+        }
+        if ($this->protocol >= 16) {
+            if (($options['timeZone'] ?? '') !== '') {
+                $dpb .= $item(self::DPB_SESSION_TIME_ZONE, (string) $options['timeZone']);
+            }
+            if (empty($options['nativeTypes'])) {
+                $dpb .= $item(self::DPB_SET_BIND, 'decfloat to varchar;timestamp with time zone to varchar;time with time zone to varchar');
+            }
+        }
+        if ($create) {
+            $dpb .= $item(self::DPB_SQL_DIALECT, pack('V', 3))
+                . $item(self::DPB_FORCE_WRITE, pack('V', 1))
+                . $item(self::DPB_OVERWRITE, pack('V', 0))
+                . $item(self::DPB_PAGE_SIZE, pack('V', (int) ($options['pageSize'] ?? 8192)));
+        }
+        $this->ch->write(pack('N2', $create ? self::OP_CREATE : self::OP_ATTACH, 0)
+            . self::xdrBytes($database) . self::xdrBytes($dpb));
+        [$this->dbHandle] = $this->response();
+    }
+
+    private static function charsetWidthByName(string $name): int
+    {
+        switch ($name) {
+            case 'UTF8':
+            case 'GB18030':
+                return 4;
+            case 'UNICODE_FSS':
+                return 3;
+            case 'SJIS_0208':
+            case 'EUCJ_0208':
+            case 'KSC_5601':
+            case 'BIG_5':
+            case 'GB_2312':
+            case 'GBK':
+            case 'CP943C':
+                return 2;
+        }
+        return 1;
+    }
+
+    /** Bytes per character of a character set id (the low byte of a text column's sub type). */
+    public static function charsetWidthById(int $id): int
+    {
+        switch ($id & 0xFF) {
+            case 4:  // UTF8
+            case 69: // GB18030
+                return 4;
+            case 3:  // UNICODE_FSS
+                return 3;
+            case 5:  // SJIS_0208
+            case 6:  // EUCJ_0208
+            case 44: // KSC_5601
+            case 56: // BIG_5
+            case 57: // GB_2312
+            case 67: // GBK
+            case 68: // CP943C
+                return 2;
+        }
+        return 1;
+    }
+
+    // ------------------------------------------------------------------ replies
+
+    /**
+     * The next operation code that is not a keep-alive and not an owed reply.
+     *
+     * @internal
+     */
+    public function nextOp(): int
+    {
+        $ch = $this->ch;
+        while (true) {
+            $op = $ch->readInt();
+            if ($op === self::OP_DUMMY) {
+                continue;
+            }
+            if ($op === self::OP_RESPONSE && $this->lazy > 0) {
+                $this->lazy--;
+                try {
+                    $this->parseResponse();
+                } catch (FirebirdException $e) {
+                    // nobody waits for this one
+                }
+                continue;
+            }
+            return $op;
+        }
+    }
+
+    /**
+     * Read a generic reply.
+     *
+     * @internal
+     * @return array{0:int,1:string,2:string} object handle, 8-byte object id, data buffer
+     */
+    public function response(): array
+    {
+        $op = $this->nextOp();
+        if ($op !== self::OP_RESPONSE) {
+            $this->ch->close();
+            throw new FirebirdException("Protocol error: expected a response, got operation $op");
+        }
+        return $this->parseResponse();
+    }
+
+    /**
+     * Parse the body of an op_response; throws when its status vector holds an error.
+     *
+     * @internal
+     * @return array{0:int,1:string,2:string}
+     */
+    public function parseResponse(): array
+    {
+        $ch = $this->ch;
+        if ($ch->pos + 16 > \strlen($ch->buf)) {
+            $ch->fill(16);
+        }
+        $handle = unpack('N', $ch->buf, $ch->pos)[1];
+        $oid = substr($ch->buf, $ch->pos + 4, 8);
+        $len = unpack('N', $ch->buf, $ch->pos + 12)[1];
+        $ch->pos += 16;
+        $buf = $len > 0 ? $ch->readBytes($len) : '';
+
+        // status vector
+        $arg = $ch->readInt();
+        if ($arg === 1) {
+            // fast path: isc_arg_gds, 0, isc_arg_end
+            $code = $ch->readInt();
+            $arg = $ch->readInt();
+            if ($code === 0 && $arg === 0) {
+                return [$handle, $oid, $buf];
+            }
+            return $this->parseStatus($handle, $oid, $buf, $code, $arg);
+        }
+        if ($arg === 0) {
+            return [$handle, $oid, $buf];
+        }
+        return $this->parseStatus($handle, $oid, $buf, null, $arg);
+    }
+
+    /** @return array{0:int,1:string,2:string} */
+    private function parseStatus(int $handle, string $oid, string $buf, ?int $firstCode, int $arg): array
+    {
+        $ch = $this->ch;
+        if (self::$messages === null) {
+            self::$messages = require __DIR__ . '/Wire/messages.php';
+        }
+        $codes = [];
+        $lines = [];
+        $sqlCode = null;
+        $sqlState = null;
+        $current = null;   // message being filled in
+        $nArg = 0;
+        $isWarning = false;
+        $lastCode = 0;
+        $start = function (int $code, bool $warning) use (&$codes, &$lines, &$current, &$nArg, &$isWarning, &$lastCode): void {
+            if ($current !== null && !$isWarning) {
+                $lines[] = $current;
+            }
+            $current = null;
+            $nArg = 0;
+            $isWarning = $warning;
+            $lastCode = $code;
+            if ($code !== 0) {
+                if (!$warning) {
+                    $codes[] = $code;
+                }
+                $m = self::$messages[$code] ?? "Firebird error $code";
+                $current = \is_array($m) ? $m[2] : $m;
+            }
+        };
+        if ($firstCode !== null) {
+            $start($firstCode, false);
+        }
+        while ($arg !== 0) {
+            switch ($arg) {
+                case 1:  // isc_arg_gds
+                    $start($ch->readInt(), false);
+                    break;
+                case 18: // isc_arg_warning
+                    $start($ch->readInt(), true);
+                    break;
+                case 4:  // isc_arg_number
+                    $num = $ch->readInt();
+                    if ($lastCode === 335544436) {
+                        $sqlCode = $num;
+                    }
+                    $nArg++;
+                    if ($current !== null) {
+                        $current = str_replace('@' . $nArg, (string) $num, $current);
+                    }
+                    break;
+                case 2:  // isc_arg_string
+                case 3:  // isc_arg_cstring
+                    $s = $ch->readBuffer();
+                    $nArg++;
+                    if ($current !== null) {
+                        $current = str_replace('@' . $nArg, $s, $current);
+                    }
+                    break;
+                case 5:  // isc_arg_interpreted
+                    $s = $ch->readBuffer();
+                    if (!$isWarning) {
+                        $lines[] = $current ?? $s;
+                        if ($current !== null) {
+                            $lines[] = $s;
+                        }
+                        $current = null;
+                    }
+                    break;
+                case 19: // isc_arg_sql_state
+                    $sqlState = $ch->readBuffer();
+                    break;
+                default:
+                    $ch->readInt();
+            }
+            $arg = $ch->readInt();
+        }
+        if ($current !== null && !$isWarning) {
+            $lines[] = $current;
+        }
+        if (!$codes) {
+            return [$handle, $oid, $buf];
+        }
+        // SQLCODE and SQLSTATE the way the Firebird client library derives them from the error codes
+        if ($sqlCode === null) {
+            foreach ($codes as $code) {
+                $m = self::$messages[$code] ?? null;
+                if (\is_array($m) && $m[0] !== -999) {
+                    $sqlCode = $m[0];
+                    break;
+                }
+            }
+        }
+        if ($sqlState === null) {
+            foreach ($codes as $code) {
+                $m = self::$messages[$code] ?? null;
+                if ($code === 335544382 || $code === 335544436 || !\is_array($m) || $m[1] === '00000') {
+                    continue; // isc_random, isc_sqlerr, no state
+                }
+                $sqlState = $m[1];
+                if ($sqlState !== '22000' && $sqlState !== '42000' && $sqlState !== 'HY000') {
+                    break;
+                }
+            }
+        }
+        throw new FirebirdException(implode("\n", $lines), $codes, $sqlCode ?? -999, $sqlState ?? 'HY000');
+    }
+
+    // ------------------------------------------------------------------ attachment
+
+    public function isOpen(): bool
+    {
+        return $this->dbHandle !== -1 && $this->ch->isOpen();
+    }
+
+    /** @internal */
+    public function dbHandle(): int
+    {
+        if ($this->dbHandle === -1 || !$this->ch->isOpen()) {
+            throw new FirebirdException('invalid database handle (no active connection)', [335544324], -904, '08003');
+        }
+        return $this->dbHandle;
+    }
+
+    /** Detach from the database and close the socket. Open transactions are rolled back by the server. */
+    public function close(): void
+    {
+        if ($this->dbHandle !== -1 && $this->ch->isOpen()) {
+            $h = $this->dbHandle;
+            $this->dbHandle = -1;
+            try {
+                $this->ch->write(pack('N2', self::OP_DETACH, $h));
+                $this->response();
+            } catch (FirebirdException $e) {
+            }
+        }
+        $this->dbHandle = -1;
+        $this->ch->close();
+    }
+
+    /** Drop the database this connection is attached to, and close the connection. */
+    public function dropDatabase(): void
+    {
+        $this->ch->write(pack('N2', self::OP_DROP_DATABASE, $this->dbHandle()));
+        try {
+            $this->response();
+        } finally {
+            $this->dbHandle = -1;
+            $this->ch->close();
+        }
+    }
+
+    public function ping(): bool
+    {
+        try {
+            $this->ch->write(pack('N', self::OP_PING));
+            $this->response();
+            return true;
+        } catch (FirebirdException $e) {
+            return false;
+        }
+    }
+
+    /** The server version string, e.g. "LI-V5.0.4.1812 Firebird 5.0". */
+    public function serverVersion(): string
+    {
+        if ($this->serverVersion === null) {
+            $buf = $this->databaseInfo("\x67"); // isc_info_firebird_version
+            $this->serverVersion = '';
+            if ($buf !== '' && \ord($buf[0]) === 0x67) {
+                $count = \ord($buf[3]);
+                $p = 4;
+                $parts = [];
+                for ($i = 0; $i < $count; $i++) {
+                    $ln = \ord($buf[$p]);
+                    $parts[] = substr($buf, $p + 1, $ln);
+                    $p += 1 + $ln;
+                }
+                $this->serverVersion = $parts[0] ?? '';
+            }
+        }
+        return $this->serverVersion;
+    }
+
+    /** Raw isc_database_info call. */
+    public function databaseInfo(string $items, int $bufferLength = 1024): string
+    {
+        $this->ch->write(pack('N3', self::OP_INFO_DATABASE, $this->dbHandle(), 0)
+            . self::xdrBytes($items) . pack('N', $bufferLength));
+        return $this->response()[2];
+    }
+
+    // ------------------------------------------------------------------ transactions
+
+    /**
+     * Start a transaction.
+     *
+     * @param string|null $tpb transaction parameter buffer; default: read-write, snapshot (concurrency), wait
+     * @return int transaction handle
+     */
+    public function startTransaction(?string $tpb = null): int
+    {
+        $tpb ??= \chr(self::TPB_VERSION3) . \chr(self::TPB_WRITE) . \chr(self::TPB_CONCURRENCY) . \chr(self::TPB_WAIT);
+        $this->ch->write(pack('N2', self::OP_TRANSACTION, $this->dbHandle()) . self::xdrBytes($tpb));
+        return $this->response()[0];
+    }
+
+    public function commit(int $tr): void
+    {
+        $this->ch->write(pack('N2', self::OP_COMMIT, $tr));
+        $this->response();
+    }
+
+    public function rollback(int $tr): void
+    {
+        $this->ch->write(pack('N2', self::OP_ROLLBACK, $tr));
+        $this->response();
+    }
+
+    public function commitRetaining(int $tr): void
+    {
+        $this->ch->write(pack('N2', self::OP_COMMIT_RETAINING, $tr));
+        $this->response();
+    }
+
+    public function rollbackRetaining(int $tr): void
+    {
+        $this->ch->write(pack('N2', self::OP_ROLLBACK_RETAINING, $tr));
+        $this->response();
+    }
+
+    // ------------------------------------------------------------------ statements
+
+    /** Prepare a statement in a transaction. */
+    public function prepare(int $tr, string $sql): Statement
+    {
+        return new Statement($this, $tr, $sql);
+    }
+
+    /** Prepare and execute a statement that returns no rows; the statement is freed. */
+    public function executeImmediate(int $tr, string $sql): void
+    {
+        $st = new Statement($this, $tr, $sql);
+        try {
+            $st->execute($tr);
+        } finally {
+            $st->free();
+        }
+    }
+
+    // ------------------------------------------------------------------ BLOBs
+
+    /** Read a whole BLOB. */
+    public function readBlob(int $tr, string $blobId): string
+    {
+        $ch = $this->ch;
+        // open and the first read travel together; 0xFFFF means "the object just opened"
+        $ch->write(pack('N3', self::OP_OPEN_BLOB2, 0, $tr) . $blobId
+            . pack('N4', self::OP_GET_SEGMENT, 0xFFFF, self::BLOB_SEGMENT, 0));
+        try {
+            [$handle] = $this->response();
+        } catch (FirebirdException $e) {
+            $this->lazy++;
+            throw $e;
+        }
+        $data = '';
+        while (true) {
+            [$state, , $buf] = $this->response();
+            $n = \strlen($buf);
+            if ($n > 0) {
+                $first = \ord($buf[0]) | (\ord($buf[1]) << 8);
+                if ($first + 2 === $n) {
+                    $data .= substr($buf, 2);
+                } else {
+                    for ($p = 0; $p + 2 <= $n;) {
+                        $ln = \ord($buf[$p]) | (\ord($buf[$p + 1]) << 8);
+                        $data .= substr($buf, $p + 2, $ln);
+                        $p += 2 + $ln;
+                    }
+                }
+            }
+            if ($state === 2) {
+                break;
+            }
+            $ch->write(pack('N4', self::OP_GET_SEGMENT, $handle, self::BLOB_SEGMENT, 0));
+        }
+        $ch->write(pack('N2', self::OP_CLOSE_BLOB, $handle));
+        $this->lazy++;
+        return $data;
+    }
+
+    /** Create a BLOB from a string; returns its 8-byte id, to be used as a parameter in the same transaction. */
+    public function writeBlob(int $tr, string $data): string
+    {
+        $handle = $this->createBlob($tr, $blobId);
+        $this->putBlob($handle, $data);
+        $this->closeBlob($handle);
+        return $blobId;
+    }
+
+    /**
+     * Start a new BLOB.
+     *
+     * @param-out string $blobId
+     * @return int BLOB handle
+     */
+    public function createBlob(int $tr, ?string &$blobId): int
+    {
+        $this->ch->write(pack('N5', self::OP_CREATE_BLOB2, 0, $tr, 0, 0));
+        [$handle, $blobId] = $this->response();
+        return $handle;
+    }
+
+    /** Open an existing BLOB for reading; returns its handle. */
+    public function openBlob(int $tr, string $blobId): int
+    {
+        $this->ch->write(pack('N3', self::OP_OPEN_BLOB2, 0, $tr) . $blobId);
+        return $this->response()[0];
+    }
+
+    /** Append data to a BLOB being created. */
+    public function putBlob(int $handle, string $data): void
+    {
+        $ch = $this->ch;
+        $len = \strlen($data);
+        $count = 0;
+        for ($p = 0; $p < $len; $p += self::BLOB_SEGMENT) {
+            $ln = min(self::BLOB_SEGMENT, $len - $p);
+            $ch->write(pack('N4', self::OP_PUT_SEGMENT, $handle, $ln, $ln)
+                . ($ln === $len ? $data : substr($data, $p, $ln)) . str_repeat("\0", (4 - $ln) & 3));
+            $count++;
+            if ($count % 16 === 0) {
+                $ch->flush();
+            }
+        }
+        $error = null;
+        for (; $count > 0; $count--) {
+            try {
+                $this->response();
+            } catch (FirebirdException $e) {
+                $error ??= $e;
+            }
+        }
+        if ($error !== null) {
+            throw $error;
+        }
+    }
+
+    /**
+     * Read up to $length bytes from an open BLOB.
+     *
+     * @param-out bool $eof true when the BLOB has no more data
+     */
+    public function getBlob(int $handle, int $length, ?bool &$eof = null): string
+    {
+        $length = max(1, min($length, self::BLOB_SEGMENT - 2));
+        $this->ch->write(pack('N4', self::OP_GET_SEGMENT, $handle, $length + 2, 0));
+        [$state, , $buf] = $this->response();
+        $eof = $state === 2;
+        $data = '';
+        $n = \strlen($buf);
+        for ($p = 0; $p + 2 <= $n;) {
+            $ln = \ord($buf[$p]) | (\ord($buf[$p + 1]) << 8);
+            $data .= substr($buf, $p + 2, $ln);
+            $p += 2 + $ln;
+        }
+        return $data;
+    }
+
+    public function closeBlob(int $handle): void
+    {
+        $this->ch->write(pack('N2', self::OP_CLOSE_BLOB, $handle));
+        $this->response();
+    }
+
+    public function cancelBlob(int $handle): void
+    {
+        $this->ch->write(pack('N2', self::OP_CANCEL_BLOB, $handle));
+        $this->response();
+    }
+
+    /**
+     * Total length, number of segments, largest segment and type (0 segmented, 1 stream) of an open BLOB.
+     *
+     * @return array{length:int,segments:int,maxSegment:int,stream:bool}
+     */
+    public function blobInfo(int $handle): array
+    {
+        // isc_info_blob_num_segments 4, max_segment 5, total_length 6, type 7
+        $this->ch->write(pack('N3', self::OP_INFO_BLOB, $handle, 0) . self::xdrBytes("\x04\x05\x06\x07") . pack('N', 64));
+        $buf = $this->response()[2];
+        $out = ['length' => 0, 'segments' => 0, 'maxSegment' => 0, 'stream' => false];
+        $n = \strlen($buf);
+        for ($p = 0; $p + 3 <= $n;) {
+            $item = \ord($buf[$p]);
+            if ($item === 1) {
+                break;
+            }
+            $ln = \ord($buf[$p + 1]) | (\ord($buf[$p + 2]) << 8);
+            $v = 0;
+            for ($i = $ln - 1; $i >= 0; $i--) {
+                $v = ($v << 8) | \ord($buf[$p + 3 + $i]);
+            }
+            $p += 3 + $ln;
+            switch ($item) {
+                case 4: $out['segments'] = $v; break;
+                case 5: $out['maxSegment'] = $v; break;
+                case 6: $out['length'] = $v; break;
+                case 7: $out['stream'] = $v === 1; break;
+            }
+        }
+        return $out;
+    }
+}
