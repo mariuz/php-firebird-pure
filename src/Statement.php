@@ -24,6 +24,13 @@ final class Statement
     private const OP_INFO_SQL = 70;
     private const OP_EXECUTE2 = 76;
     private const OP_SQL_RESPONSE = 78;
+    private const OP_FETCH_SCROLL = 112;
+    private const OP_INFO_CURSOR = 113;
+
+    private const FETCH_FIRST = 2;
+    private const FETCH_LAST = 3;
+    private const FETCH_ABSOLUTE = 4;
+    private const FETCH_RELATIVE = 5;
 
     public const TYPE_SELECT = 1;
     public const TYPE_INSERT = 2;
@@ -74,7 +81,14 @@ final class Statement
     /** Rows asked for in one op_fetch */
     public int $fetchSize = 0;
 
+    /** Set before execute() to open the cursor scrollable, for fetchPrior(), fetchAbsolute() etc. (Firebird 5 and later) */
+    public bool $scrollable = false;
+
     private Connection $conn;
+    /** the open cursor is scrollable */
+    private bool $scrolling = false;
+    /** the caller has been told that there are no more rows, so the position is after the last one */
+    private bool $pastEnd = false;
     private int $handle = -1;
     private int $tr = 0;
     private bool $cursorOpen = false;
@@ -479,7 +493,22 @@ final class Statement
         $this->rowPos = 0;
         $this->rowCount = 0;
         $this->affected = null;
-        $timeout = $conn->protocol >= 16 ? "\0\0\0\0" : '';
+        $isSelect = $this->type === self::TYPE_SELECT || $this->type === self::TYPE_SELECT_FOR_UPD;
+        $scroll = $this->scrollable && $isSelect && $this->columns;
+        if ($scroll && $conn->protocol < 18) {
+            throw new FirebirdException('Scrollable cursors over the network need Firebird 5 or later', [335544378], -901, '0A000');
+        }
+        $this->scrolling = $scroll;
+        $this->pastEnd = false;
+        // statement timeout, cursor flags (1: scrollable), largest BLOB to send along with a row
+        $tail = $conn->protocol >= 16 ? "\0\0\0\0" : '';
+        if ($conn->protocol >= 18) {
+            $tail .= $scroll ? "\0\0\0\1" : "\0\0\0\0";
+        }
+        if ($conn->protocol >= 19) {
+            $tail .= pack('N', $this->blobCols ? $conn->inlineBlobSize : 0);
+        }
+        $conn->inlineBlobs = [];
         $pending = 0;
         if ($this->cursorOpen) {
             $ch->write(pack('N3', self::OP_FREE_STATEMENT, $this->handle, 1));
@@ -490,11 +519,11 @@ final class Statement
 
         if ($this->type === self::TYPE_EXEC_PROCEDURE) {
             $ch->write(pack('N3', self::OP_EXECUTE2, $this->handle, $tr) . $input
-                . self::xdr($this->outBlr) . "\0\0\0\0" . $timeout);
+                . self::xdr($this->outBlr) . "\0\0\0\0" . $tail);
             $op = $conn->nextOp();
             if ($op === self::OP_SQL_RESPONSE) {
                 if ($ch->readInt() > 0 && $this->columns) {
-                    $this->rows[] = $this->readRow();
+                    $this->rows[] = $this->blobCols ? $this->withBlobs($this->readRow()) : $this->readRow();
                 }
                 $conn->response();
             } elseif ($op === self::OP_RESPONSE) {
@@ -506,8 +535,7 @@ final class Statement
             return;
         }
 
-        $isSelect = $this->type === self::TYPE_SELECT || $this->type === self::TYPE_SELECT_FOR_UPD;
-        $packet = pack('N3', self::OP_EXECUTE, $this->handle, $tr) . $input . $timeout;
+        $packet = pack('N3', self::OP_EXECUTE, $this->handle, $tr) . $input . $tail;
         if ($isSelect && $this->columns) {
             $packet .= pack('N2', self::OP_FETCH, $this->handle) . self::xdr($this->outBlr) . pack('N2', 0, $this->fetchSize);
             $pending = 1;
@@ -643,6 +671,7 @@ final class Statement
     {
         if ($this->rowPos >= $this->rowCount) {
             if ($this->eof && $this->type !== self::TYPE_EXEC_PROCEDURE) {
+                $this->pastEnd = true;
                 return null;
             }
             if ($this->type === self::TYPE_EXEC_PROCEDURE) {
@@ -654,6 +683,7 @@ final class Statement
                 $this->conn->ch->write(pack('N2', self::OP_FETCH, $this->handle) . self::xdr($this->outBlr) . pack('N2', 0, $this->fetchSize));
                 $this->readBatch();
                 if ($this->rowCount === 0) {
+                    $this->pastEnd = $this->eof;
                     return null;
                 }
             }
@@ -663,7 +693,12 @@ final class Statement
         if ($this->blobCols) {
             $fetch = $this->fetchBlobs;
             foreach ($this->blobCols as $i) {
-                if ($row[$i] !== null) {
+                $v = $row[$i];
+                if ($v instanceof BlobId) {
+                    if ($fetch) {
+                        $row[$i] = $v->data;
+                    }
+                } elseif ($v !== null) {
                     $row[$i] = $fetch ? $this->conn->readBlob($this->tr, $row[$i]) : new BlobId($row[$i]);
                 }
             }
@@ -684,6 +719,7 @@ final class Statement
                     $this->rowPos = $this->rowCount = 0;
                 }
                 if ($this->eof) {
+                    $this->pastEnd = true;
                     break;
                 }
                 $this->conn->ch->write(pack('N2', self::OP_FETCH, $this->handle) . self::xdr($this->outBlr) . pack('N2', 0, $this->fetchSize));
@@ -701,6 +737,93 @@ final class Statement
     public function hasCursor(): bool
     {
         return $this->cursorOpen;
+    }
+
+    /** The row before the current one; null when there is none (the position is then before the first row). */
+    public function fetchPrior(): ?array
+    {
+        return $this->scroll(self::FETCH_RELATIVE, -1);
+    }
+
+    public function fetchFirst(): ?array
+    {
+        return $this->scroll(self::FETCH_FIRST, 0);
+    }
+
+    public function fetchLast(): ?array
+    {
+        return $this->scroll(self::FETCH_LAST, 0);
+    }
+
+    /** Row number $position, counted from 1, or from the end when negative (-1: the last row). */
+    public function fetchAbsolute(int $position): ?array
+    {
+        return $this->scroll(self::FETCH_ABSOLUTE, $position);
+    }
+
+    /** The row $offset rows after the current one, or before it when negative. */
+    public function fetchRelative(int $offset): ?array
+    {
+        return $this->scroll(self::FETCH_RELATIVE, $offset);
+    }
+
+    private function scroll(int $operation, int $position): ?array
+    {
+        if (!$this->scrolling || !$this->cursorOpen) {
+            throw new FirebirdException('The cursor is not open, or it was not opened scrollable', [335544569, 335544577], -504, '24000');
+        }
+        if ($operation === self::FETCH_RELATIVE) {
+            // rows are fetched in batches, so the server may be ahead of the caller
+            $cached = $this->rowCount - $this->rowPos;
+            if ($position > 0 && $position <= $cached) {
+                $this->rowPos += $position - 1;
+                return $this->fetch();
+            }
+            if ($position > 0 && $this->eof) {
+                $this->rows = [];
+                $this->rowPos = $this->rowCount = 0;
+                $this->pastEnd = true;
+                return null;
+            }
+            $position -= $cached + ($this->eof && !$this->pastEnd ? 1 : 0);
+        }
+        $position = max(-0x80000000, min(0x7FFFFFFF, $position)); // 32 bits in the protocol
+        $this->conn->ch->write(pack('N2', self::OP_FETCH_SCROLL, $this->handle) . self::xdr($this->outBlr)
+            . pack('N4', 0, 1, $operation, $position & 0xFFFFFFFF));
+        $this->readBatch();
+        // without a row the position is after the last row or before the first one
+        $this->eof = $this->pastEnd = $this->rowCount === 0
+            && ($operation === self::FETCH_LAST || $operation === self::FETCH_FIRST || $position > 0);
+        return $this->rowCount === 0 ? null : $this->fetch();
+    }
+
+    /** Number of rows of a scrollable cursor. The server has to read all of them to know. */
+    public function recordCount(): int
+    {
+        if (!$this->scrolling || !$this->cursorOpen) {
+            throw new FirebirdException('The cursor is not open, or it was not opened scrollable', [335544569, 335544577], -504, '24000');
+        }
+        $this->conn->ch->write(pack('N3', self::OP_INFO_CURSOR, $this->handle, 0) . "\0\0\0\1\x0a\0\0\0" . pack('N', 32));
+        $buf = $this->conn->response()[2];
+        if (\strlen($buf) < 3 || \ord($buf[0]) !== 10) {
+            throw new FirebirdException('The server did not return the number of rows');
+        }
+        return self::leInt($buf, 3, \ord($buf[1]) | (\ord($buf[2]) << 8));
+    }
+
+    /** Put the BLOBs that came ahead of this row into it. */
+    private function withBlobs(array $row): array
+    {
+        $inline = $this->conn->inlineBlobs;
+        if ($inline) {
+            $this->conn->inlineBlobs = [];
+            foreach ($this->blobCols as $i) {
+                if ($row[$i] !== null && isset($inline[$row[$i]])) {
+                    $row[$i] = new BlobId($row[$i], $inline[$row[$i]]);
+                }
+            }
+        }
+        return $row;
     }
 
     /** Read the replies to one op_fetch. */
@@ -733,7 +856,7 @@ final class Statement
                 }
                 break;
             }
-            $rows[] = $this->readRow();
+            $rows[] = $this->blobCols ? $this->withBlobs($this->readRow()) : $this->readRow();
         }
         $this->rows = $rows;
         $this->rowPos = 0;

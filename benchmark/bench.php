@@ -13,6 +13,7 @@
  *            pure-core      FirebirdPure\Connection and Statement, no wrapper
  * --host, --port, --user, --password   the server (defaults: FB_HOST or localhost, 3050, SYSDBA, masterkey)
  * --dir      a directory on the server where a database may be created (default: FB_DIR or /var/lib/firebird/data)
+ * --options  extra connection options for the pure drivers as JSON, e.g. '{"wireCompression":true}' or '{"inlineBlobSize":0}'
  * --out      write the result as JSON to this file (default: standard output)
  * --only     comma-separated test keys, to run a part
  *
@@ -33,7 +34,7 @@ require __DIR__ . '/../src/autoload.php';
 require __DIR__ . '/adapters.php';
 
 ini_set('memory_limit', '2G');
-$opt = getopt('', ['driver:', 'host:', 'port:', 'user:', 'password:', 'dir:', 'out:', 'only:']);
+$opt = getopt('', ['driver:', 'host:', 'port:', 'user:', 'password:', 'dir:', 'out:', 'only:', 'options:']);
 $driver = $opt['driver'] ?? '';
 $o = [
     'host' => $opt['host'] ?? (getenv('FB_HOST') ?: 'localhost'),
@@ -42,6 +43,13 @@ $o = [
     'password' => $opt['password'] ?? (getenv('FB_PASSWORD') ?: 'masterkey'),
 ];
 $o['database'] = rtrim($opt['dir'] ?? (getenv('FB_DIR') ?: '/var/lib/firebird/data'), '/') . '/bench_' . bin2hex(random_bytes(5)) . '.fdb';
+if (isset($opt['options'])) {
+    if (!str_starts_with($driver, 'pure-')) {
+        fwrite(STDERR, "--options is for the pure drivers only.\n");
+        exit(2);
+    }
+    $o['options'] = json_decode($opt['options'], true, 4, JSON_THROW_ON_ERROR);
+}
 $only = isset($opt['only']) ? explode(',', $opt['only']) : null;
 
 switch ($driver) {
@@ -83,7 +91,7 @@ switch ($driver) {
 $say = static function (string $s): void {
     fwrite(STDERR, $s . "\n");
 };
-$setup = new Connection($o + ['create' => true, 'charset' => 'UTF8']);
+$setup = new Connection(array_diff_key($o, ['options' => 0]) + ['create' => true, 'charset' => 'UTF8']);
 $serverVersion = $setup->serverVersion();
 $major = preg_match('/-[A-Z](\d+)\./', $serverVersion, $m) ? (int) $m[1] : 0;
 $run = static function (string ...$sqls) use ($setup): void {
@@ -98,12 +106,18 @@ $run(
         ratio double precision, ts timestamp, d date, flag boolean)',
     'create table bench_ins (id integer not null, big bigint, name varchar(50) character set utf8, amount numeric(18,4),
         ratio double precision, ts timestamp, d date, flag boolean, note varchar(100) character set utf8)',
-    'create table bench_blob (id integer not null primary key, data blob sub_type binary)'
+    'create table bench_blob (id integer not null primary key, data blob sub_type binary)',
+    'create table bench_notes (id integer not null, note blob sub_type text character set utf8)'
 );
 $run("execute block as declare i integer = 0; begin
     while (i < 100000) do begin
         insert into bench_rows values (:i, :i * 1000000007, 'Zeile ' || :i || ' – żółć ☃ naïve', :i * 1.2345, :i / 7.0e0,
             dateadd(:i second to timestamp '2026-01-01 00:00:00'), dateadd(mod(:i, 3650) day to date '2020-01-01'), mod(:i, 2) = 0);
+        i = i + 1;
+    end end");
+$run("execute block as declare i integer = 0; begin
+    while (i < 2000) do begin
+        insert into bench_notes values (:i, rpad('Note ' || :i || ' ', 500, 'some text '));
         i = i + 1;
     end end");
 if ($major >= 4) {
@@ -171,6 +185,9 @@ $tests = [
     })],
     'fetch10k' => ['Fetch 10,000 rows, 8 columns of mixed types', true, $fetch('bench_rows', 10000)],
     'fetch100k' => ['Fetch 100,000 rows, 8 columns of mixed types', true, $fetch('bench_rows', 100000)],
+    'smallblobs' => ['Fetch 2,000 rows, each with a text BLOB of 500 characters', true, $inTx(static function () use ($a, $expect): void {
+        $expect($a->fetchNotes('select id, note from bench_notes'), [2000, 1000000], 'rows and characters');
+    })],
     'blobw1' => ['Write a 1 MB BLOB, commit', true, $blobWrite(1)],
     'blobr1' => ['Read a 1 MB BLOB', true, $blobRead(1), static function () use ($a, $blob): void {
         $a->begin();
@@ -288,7 +305,9 @@ if (is_readable('/proc/meminfo') && preg_match('/^MemTotal:\s*(\d+) kB/m', (stri
     $mem = round($m[1] / 1048576, 1);
 }
 $json = json_encode([
-    'driver' => $driver . ($jit ? '+jit' : ''),
+    'driver' => $driver . ($jit ? '+jit' : '') . (empty($o['options']['wireCompression']) ? '' : '+zlib')
+        . (($o['options']['inlineBlobSize'] ?? null) === 0 ? '+noinline' : ''),
+    'options' => $o['options'] ?? null,
     'driverVersion' => $version,
     'jit' => $jit,
     'php' => PHP_VERSION . (PHP_ZTS ? ' ZTS' : ' NTS') . ', ' . PHP_OS_FAMILY,

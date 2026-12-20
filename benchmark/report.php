@@ -9,7 +9,7 @@ declare(strict_types=1);
 
 $dir = $argv[1] ?? __DIR__ . '/results';
 $outFile = $argv[2] ?? __DIR__ . '/RESULTS.md';
-$order = ['pdo_firebird', 'php-firebird', 'pure-pdo', 'pure-ibase', 'pure-core', 'pure-pdo+jit', 'pure-ibase+jit', 'pure-core+jit'];
+$order = ['pdo_firebird', 'php-firebird', 'pure-pdo', 'pure-ibase', 'pure-core', 'pure-pdo+jit', 'pure-ibase+jit', 'pure-core+jit', 'pure-pdo+zlib', 'pure-pdo+noinline'];
 $names = [
     'pdo_firebird' => 'pdo_firebird',
     'php-firebird' => 'php-firebird',
@@ -19,6 +19,8 @@ $names = [
     'pure-pdo+jit' => 'pure, PDO API, JIT',
     'pure-ibase+jit' => 'pure, ibase API, JIT',
     'pure-core+jit' => 'pure, no wrapper, JIT',
+    'pure-pdo+zlib' => 'pure, PDO API, compressed',
+    'pure-pdo+noinline' => 'pure, PDO API, no inline BLOBs',
 ];
 
 $byServer = [];
@@ -91,13 +93,14 @@ foreach ($byServer as $server => $drivers) {
     $cols = array_values(array_filter($order, static fn ($d) => isset($drivers[$d])));
     $out[] = '## ' . $server;
     $out[] = '';
-    $out[] = '| Driver | Version | Protocol | Wire encryption | Authentication |';
-    $out[] = '|---|---|---|---|---|';
+    $out[] = '| Driver | Version | Protocol | Wire encryption | Wire compression | Authentication |';
+    $out[] = '|---|---|---|---|---|---|';
     foreach ($cols as $d) {
         $r = $drivers[$d];
         $c = $r['connection'];
         $version = $r['driverVersion'] . ($r['bigint'] ? ', ext-' . $r['bigint'] : '') . ($r['jit'] ? ', opcache JIT (tracing)' : '');
-        $out[] = sprintf('| %s | %s | %s | %s | %s |', $names[$d], $version, $c['protocol'] ?? '?', $c['crypt'] ?? 'not reported by this server', $c['auth'] ?? '?');
+        $out[] = sprintf('| %s | %s | %s | %s | %s | %s |', $names[$d], $version, $c['protocol'] ?? '?', $c['crypt'] ?? 'not reported by this server',
+            isset($c['compressed']) ? ($c['compressed'] ? 'zlib' : 'no') : 'not reported by this server', $c['auth'] ?? '?');
     }
     $out[] = '';
     $keys = [];

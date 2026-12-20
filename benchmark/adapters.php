@@ -35,6 +35,9 @@ interface Adapter
     /** Fetch all rows one by one. Returns [row count, sum of the first column]. */
     public function fetchRows(string $sql): array;
 
+    /** Fetch rows of (id, BLOB) and read every BLOB; returns the number of rows and the total length. */
+    public function fetchNotes(string $sql): array;
+
     /** Insert the rows through one prepared statement. Returns the number of rows the driver reported. */
     public function insertRows(string $sql, array $rows): int;
 
@@ -59,7 +62,7 @@ final class PdoAdapter implements Adapter
             "firebird:dbname={$this->o['host']}/{$this->o['port']}:{$this->o['database']};charset=UTF8",
             $this->o['user'],
             $this->o['password'],
-            [\PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION]
+            [\PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION] + ($this->o['options'] ?? [])
         );
     }
 
@@ -121,6 +124,17 @@ final class PdoAdapter implements Adapter
         return [$n, $sum];
     }
 
+    public function fetchNotes(string $sql): array
+    {
+        $st = $this->db->query($sql);
+        $n = $len = 0;
+        while ($row = $st->fetch(\PDO::FETCH_NUM)) {
+            $n++;
+            $len += \strlen(\is_resource($row[1]) ? stream_get_contents($row[1]) : $row[1]);
+        }
+        return [$n, $len];
+    }
+
     public function insertRows(string $sql, array $rows): int
     {
         $st = $this->db->prepare($sql);
@@ -162,6 +176,9 @@ final class IbaseAdapter implements Adapter
 
     public function connect(): void
     {
+        if (isset($this->o['options'])) {
+            \FirebirdPure\Ibase\Runtime::$connectionOptions = $this->o['options'];
+        }
         $this->db = ibase_connect("{$this->o['host']}/{$this->o['port']}:{$this->o['database']}", $this->o['user'], $this->o['password'], 'UTF8');
         if ($this->db === false) {
             throw new \RuntimeException('ibase_connect: ' . ibase_errmsg());
@@ -229,6 +246,18 @@ final class IbaseAdapter implements Adapter
         return [$n, $sum];
     }
 
+    public function fetchNotes(string $sql): array
+    {
+        $res = ibase_query($this->db, $sql);
+        $n = $len = 0;
+        while ($row = ibase_fetch_row($res, IBASE_TEXT)) {
+            $n++;
+            $len += \strlen($row[1]);
+        }
+        ibase_free_result($res);
+        return [$n, $len];
+    }
+
     public function insertRows(string $sql, array $rows): int
     {
         $q = ibase_prepare($this->db, $sql);
@@ -272,7 +301,7 @@ final class CoreAdapter implements Adapter
 
     public function connect(): void
     {
-        $this->c = new Connection($this->o + ['charset' => 'UTF8']);
+        $this->c = new Connection(($this->o['options'] ?? []) + $this->o + ['charset' => 'UTF8']);
     }
 
     public function close(): void
@@ -333,6 +362,19 @@ final class CoreAdapter implements Adapter
         }
         $st->free();
         return [$n, $sum];
+    }
+
+    public function fetchNotes(string $sql): array
+    {
+        $st = $this->c->prepare($this->tr, $sql);
+        $st->execute($this->tr);
+        $n = $len = 0;
+        while (($row = $st->fetch()) !== null) {
+            $n++;
+            $len += \strlen($row[1]);
+        }
+        $st->free();
+        return [$n, $len];
     }
 
     public function insertRows(string $sql, array $rows): int

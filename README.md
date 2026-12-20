@@ -23,6 +23,7 @@ before relying on it.
 - `ext-gmp` or `ext-bcmath` for the SRP login (gmp is much faster).
 - `ext-openssl` with the `chacha20` cipher for ChaCha wire encryption. Without it only Arc4
   (implemented in PHP) or no encryption is possible.
+- `ext-zlib` for wire compression only.
 - `ext-pdo` (the PDO core, no driver) for the PDO-style API only.
 - A Firebird 3.0 or later server reachable over TCP with Srp or Srp256 authentication.
 
@@ -77,17 +78,20 @@ value for value and type for type. That covers:
 ### Differences from pdo_firebird
 
 - `ATTR_STATEMENT_CLASS` is implemented but has no test.
-- Not implemented: `PDO::FETCH_LAZY`, scrollable cursors, persistent connections (`ATTR_PERSISTENT` is ignored),
+- Not implemented: `PDO::FETCH_LAZY`, persistent connections (`ATTR_PERSISTENT` is ignored),
   `Pdo\Firebird::getApiVersion()`. `lastInsertId()` fails with `IM001`, as it does in `pdo_firebird`.
 - With `ATTR_AUTOCOMMIT` switched off, this class starts a transaction when the first statement needs one.
   `pdo_firebird` has none until `beginTransaction()` is called.
+- Scrollable cursors work here with Firebird 5 and later: `prepare($sql, [PDO::ATTR_CURSOR => PDO::CURSOR_SCROLL])`, then
+  `fetch($mode, PDO::FETCH_ORI_PRIOR)` and the other `FETCH_ORI_*` constants. With an older server `prepare` fails.
+  This was not compared with `pdo_firebird`. Without `CURSOR_SCROLL` the orientation is ignored.
 - Exception messages have the form `SQLSTATE[23000] [-803] text`. The numbers and the text are equal to
   those of `pdo_firebird`; the generic sentence PDO adds after the SQLSTATE is not there.
 - `getColumnMeta()` returns the keys of `pdo_firebird` plus `native_type`, `table` and `flags`.
 - Message texts come from a table built into this library (Firebird 5.0.4 texts, plus codes that are new in
   Firebird 6). A server with newer or translated messages does not change them.
 - Extra connection options, given by name in the options array: `wireCrypt`, `cryptPlugin`, `authPlugin`,
-  `timeout`, `timeZone`. `$db->getConnection()` returns the low-level connection.
+  `timeout`, `timeZone`, `wireCompression`, `inlineBlobSize`, `maxProtocol`. `$db->getConnection()` returns the low-level connection.
 - The `pdo_firebird` of PHP 8.3 and older was not compared: it behaves differently in places, transactions for
   example. This class follows the newer one on every PHP version.
 
@@ -151,7 +155,7 @@ $c->close();
 
 Connection options: `host`, `port`, `database`, `user`, `password`, `role`, `charset` (default `UTF8`),
 `wireCrypt` (see below), `cryptPlugin` (`ChaCha64`, `ChaCha`, `Arc4`), `authPlugin` (`Srp256`, `Srp`),
-`timeout`, `timeZone`, `create`, `pageSize`, `nativeTypes`. Errors are `FirebirdPure\FirebirdException`s with
+`wireCompression`, `inlineBlobSize`, `maxProtocol` (see below), `timeout`, `timeZone`, `create`, `pageSize`, `nativeTypes`. Errors are `FirebirdPure\FirebirdException`s with
 `sqlState`, `sqlCode` and `gdsCodes`.
 
 **Encryption.** By default the session is encrypted when the server offers it, and is **in clear when the server has
@@ -159,11 +163,36 @@ Connection options: `host`, `port`, `database`, `user`, `password`, `role`, `cha
 `cryptPlugin` does the same. `'wireCrypt' => false` switches encryption off. `$connection->cryptPlugin` tells what is in use
 (`null`: nothing). `ibase_connect()` takes these options from `FirebirdPure\Ibase\Runtime::$connectionOptions`.
 
+**Compression.** `'wireCompression' => true` asks for zlib compression of everything after the first handshake packets;
+`$connection->compressed` tells whether the server agreed. It is off by default, as in the Firebird client library. It saves network
+traffic and costs CPU time on both sides, so it is meant for slow networks; see the benchmark.
+
+**Small BLOBs.** With protocol 19 the server sends BLOBs of up to 65,535 bytes (2 bytes per segment included) along with the
+row, which saves the round trips to open and read each one. This is on by default. `'inlineBlobSize' => 10000` lowers the
+limit and `0` switches it off, which is better when a program selects BLOB columns and does not read them. The `ibase_*` functions
+use it for `IBASE_TEXT` fetches; `ibase_blob_open` and `ibase_blob_info` still ask the server.
+
+**Scrollable cursors** (protocol 18, Firebird 5 and later):
+
+```php
+$st = $c->prepare($tr, 'select id, name from customer order by id');
+$st->scrollable = true;                   // before execute()
+$st->execute($tr);
+$st->fetchLast();  $st->fetchPrior();  $st->fetchFirst();  $st->fetch();
+$st->fetchAbsolute(10);                   // counted from 1; -1 is the last row
+$st->fetchRelative(-3);
+$st->recordCount();
+```
+
+The protocol version is the highest one both sides know; `maxProtocol` (13 to 19) limits it.
+
 ## What is implemented in the protocol
 
-- Protocol versions 13 to 17 (Firebird 3.0 uses 15; 4.0, 5.0 and 6.0 use 17 with this driver).
+- Protocol versions 13 to 19 (Firebird 3.0 uses 15, 4.0 uses 17; 5.0.4 and the 6.0 snapshot use 19 with this driver).
 - Authentication: Srp256 and Srp, including the server asking for the other of the two.
 - Wire encryption: ChaCha64, ChaCha (through OpenSSL) and Arc4.
+- Wire compression (zlib), alone and together with each encryption.
+- Scrollable cursors (protocol 18) and BLOBs sent along with the rows (protocol 19).
 - Attach, create and drop a database; ping; database information.
 - Transactions with any transaction parameter block; commit and rollback, also retaining.
 - Prepare, execute, fetch in batches, row counts, `RETURNING`, procedures. Requests are sent together where the
@@ -176,9 +205,9 @@ Connection options: `host`, `port`, `database`, `user`, `password`, `role`, `cha
 ## What is not implemented
 
 - Firebird 2.5 and older (protocol below 13), Legacy_Auth, Win_Sspi and other authentication plugins.
-- Wire compression. Protocol 18 and 19 features (inline BLOBs, for example).
+- Protocol 20 (Firebird 6).
 - Events, the services API (backup, restore, users, statistics), cancelling a running statement.
-- `ARRAY` columns. The batch API of Firebird 4. Scrollable cursors. Statement timeouts.
+- `ARRAY` columns. The batch API of Firebird 4. Statement timeouts.
 - Transactions over several databases (two-phase commit).
 - Embedded and local (non-TCP) connections. Database encryption key callbacks.
 - Persistent connections and connection pooling.
@@ -189,7 +218,7 @@ Connection options: `host`, `port`, `database`, `user`, `password`, `role`, `cha
 - PHP on Windows or macOS as the client. Development was on Windows, but PHP always ran in Linux containers.
 - Connection character sets other than `UTF8`, `NONE`, `WIN1250`, `WIN1251`, `WIN1252` and `ISO8859_1`; no multi-byte
   set except UTF8.
-- IPv6. Slow or unreliable networks. Connections kept open for hours. Many connections at once.
+- IPv6. Slow or unreliable networks; in particular, what compression gains there was not measured. Connections kept open for hours. Many connections at once.
 - Frameworks and libraries built on PDO (Doctrine DBAL, Laravel, ...). No claim is made that they work.
 - Real applications written for php-firebird.
 
@@ -208,42 +237,54 @@ The image has PHP with `pdo_firebird` and php-firebird 6.1.1, so the comparison 
 extensions those tests are skipped and the rest still runs. Against another server set `FB_HOST`, `FB_PORT`,
 `FB_USER`, `FB_PASSWORD` and `FB_DIR` (a directory on the server where databases may be created).
 
-Result on 20 December 2026: the 50 tests pass with PHP 8.1.34, 8.2.37, 8.3.38, 8.4.29, 8.5.14 and 8.6.1, each against
+Result on 20 December 2026: the 69 tests pass with PHP 8.1.34, 8.2.37, 8.3.38, 8.4.29, 8.5.14 and 8.6.1, each against
 Firebird 3.0.14, 4.0.7, 5.0.4 and 6.0.0.2610 (snapshot), all with `WireCrypt = Required`. With PHP 8.6.1 they also pass
 against Firebird 5.0.4 with `WireCrypt = Enabled` and `Disabled`, and Firebird 3.0.14 with `Disabled`. Skipped where they
-do not apply: ChaCha and the Firebird 4 types on Firebird 3, and the comparison with `pdo_firebird` before PHP 8.4.
+do not apply: ChaCha and the Firebird 4 types on Firebird 3, protocol versions a server does not have, scrollable cursors and
+inline BLOBs before Firebird 5, and the comparison with `pdo_firebird` before PHP 8.4. The protocol tests run every protocol
+version from 13 to the server's highest, each with and without compression, and compare 2,800 random cursor movements
+with the same movements over a PHP array. In one of the 24 runs a login to Firebird 3 failed once with a lost connection
+while six test suites ran at the same time; it did not happen again in about 1,700 further logins, and the cause is not known.
+The servers ran with the default `WireCompression = false`; in Firebird that setting only decides whether its own client asks
+for compression, and every server agreed when this driver asked.
 
 ## Benchmark
 
 [benchmark/](benchmark/) compares `pdo_firebird` 8.6.1, php-firebird 6.1.1 (both with the Firebird 5.0.4 client
 library) and this driver on the same operations against the same server. All numbers, the method and the machine are in
-[benchmark/RESULTS.md](benchmark/RESULTS.md). Median wall time in milliseconds against Firebird 5.0.4, PHP 8.6.1
-without JIT, client and server in Docker containers on one host:
+[benchmark/RESULTS.md](benchmark/RESULTS.md). Median wall time in milliseconds against Firebird 5.0.4 (protocol 19 for all
+drivers), PHP 8.6.1 without JIT, client and server in Docker containers on one host:
 
-| Test | pdo_firebird | php-firebird | pure, PDO API | pure, ibase API |
-|---|---:|---:|---:|---:|
-| Connect, attach, detach | 11.7 | 9.11 | 6.50 | 6.57 |
-| 1,000 × `SELECT 1`, new statement each time | 310 | 456 | 393 | 403 |
-| 1,000 × one prepared `SELECT` | 167 | 163 | 169 | 178 |
-| Insert 5,000 rows, 9 parameters, commit | 1,366 | 1,494 | 1,014 | 1,154 |
-| Fetch 10,000 rows, 8 mixed columns | 46.0 | 50.0 | 37.9 | 39.6 |
-| Fetch 100,000 rows, 8 mixed columns | 358 | 450 | 339 | 354 |
-| Write a 1 MB BLOB, commit | 233 | 260 | 214 | 220 |
-| Read a 1 MB BLOB | 13.9 | 13.6 | 13.3 | 12.9 |
-| Write a 10 MB BLOB, commit | 2,078 | 2,098 | 2,033 | 2,033 |
-| Read a 10 MB BLOB | 104 | 99.8 | 125 | 126 |
-| Fetch 10,000 rows of `INT128`, `DECFLOAT(34)`, `TIMESTAMP WITH TIME ZONE` | 34.6 | 45.6 | 74.0 | 71.3 |
+| Test | pdo_firebird | php-firebird | pure, PDO API | pure, ibase API | pure, PDO API, compressed |
+|---|---:|---:|---:|---:|---:|
+| Connect, attach, detach | 64.1 | 8.59 | 6.52 | 7.03 | 6.79 |
+| 1,000 × `SELECT 1`, new statement each time | 320 | 415 | 375 | 378 | 391 |
+| 1,000 × one prepared `SELECT` | 163 | 150 | 169 | 154 | 171 |
+| Insert 5,000 rows, 9 parameters, commit | 2,570 | 1,560 | 1,059 | 1,135 | 1,497 |
+| Fetch 10,000 rows, 8 mixed columns | 131 | 40.3 | 36.8 | 35.6 | 89.6 |
+| Fetch 100,000 rows, 8 mixed columns | 305 | 402 | 339 | 296 | 746 |
+| Fetch 2,000 rows with a 500-character text BLOB each | 17.5 | 16.5 | 20.9 | 17.5 | 65.5 |
+| Write a 1 MB BLOB, commit | 549 | 317 | 370 | 229 | 833 |
+| Read a 1 MB BLOB | 42.7 | 12.3 | 12.8 | 12.7 | 48.2 |
+| Write a 10 MB BLOB, commit | 4,571 | 3,106 | 3,186 | 3,132 | 13,825 |
+| Read a 10 MB BLOB | 94.3 | 96.4 | 117 | 109 | 350 |
+| Fetch 10,000 rows of `INT128`, `DECFLOAT(34)`, `TIMESTAMP WITH TIME ZONE` | 29.8 | 40.2 | 64.5 | 61.9 | 98.2 |
 
 How to read it:
 
-- Against Firebird 4, 5 and 6 the pure driver is in the same range as the two C extensions for most tests. The
-  time is mostly the server and the network round trips, and the encryption is done by OpenSSL.
-- It is about twice as slow on the Firebird 4 types (128-bit numbers and time zones are decoded in PHP).
-- **Against Firebird 3 it is clearly slower on bulk data:** about 3 times on large fetches and 6 to 9 times on
-  BLOB reads. Firebird 3 offers only Arc4 encryption, which this driver computes in PHP. The opcache JIT roughly
-  halves that cost.
-- The machine was busy with other work during the runs (load average 4.5 to 8.5 on 8 cores), so differences of
-  10 to 20 % between drivers are within the noise; the ranges are in RESULTS.md. One run per server, one machine.
+- **The machine was busy with other work during these runs** (1-minute load average between 2.6 and 18.2 on 8 cores),
+  more than during the earlier run. Single results such as 64 ms for a `pdo_firebird` connect are outliers of that kind;
+  the fastest and slowest runs are in RESULTS.md. Differences below a factor of about 1.5 between drivers are not meaningful here.
+- Against Firebird 4, 5 and 6 the pure driver is in the same range as the two C extensions for most tests. It is about
+  twice as slow on the Firebird 4 types (128-bit numbers and time zones are decoded in PHP).
+- **Small BLOBs:** with protocol 19 the server sends them along with the rows. Fetching 2,000 rows with a small BLOB each
+  takes about 20 ms on Firebird 5 and 6 with every driver, and about 380 ms on Firebird 4, which has no protocol 19.
+  The same test on Firebird 5 with `inlineBlobSize => 0` took 382 ms, against 16.9 ms with the default (one run each, `--only=smallblobs`).
+- **Compression costs time on a fast network:** client and server compress and decompress everything, and here the
+  network is a bridge on the same host. It can only pay off on a slow link, which was not measured.
+- **Against Firebird 3 the pure driver is clearly slower on bulk data:** about 1.5 to 2 times on large fetches and 6 to 7
+  times on BLOB reads. Firebird 3 offers only Arc4 encryption, which this driver computes in PHP. Firebird 3 has no protocol 19 either.
+- One run per server, one machine.
 
 ## Licence
 

@@ -9,6 +9,7 @@ The same operations through three drivers, against the same Firebird server:
 | `pure-pdo`, `pure-ibase`, `pure-core` | This library through its PDO-style API, its `ibase_*` functions, and with no wrapper |
 
 `pure-pdo+jit` is `pure-pdo` again with the opcache JIT switched on, to show what the JIT is worth for a driver written in PHP.
+`pure-pdo+zlib` is `pure-pdo` with wire compression. `pure-pdo+noinline` (not in the default list) is `pure-pdo` with BLOBs never sent along with the rows.
 
 The results are in [RESULTS.md](RESULTS.md); the raw numbers of every run are in [results/](results/).
 
@@ -21,6 +22,7 @@ The results are in [RESULTS.md](RESULTS.md); the raw numbers of every run are in
 | `prepared` | One prepared `SELECT` with a parameter, executed and fetched 1,000 times |
 | `insert` | 5,000 rows with 9 parameters through one prepared statement, then commit |
 | `fetch10k`, `fetch100k` | Fetch 10,000 and 100,000 rows of `INTEGER`, `BIGINT`, `VARCHAR(50)` (UTF8, not only ASCII), `NUMERIC(18,4)`, `DOUBLE PRECISION`, `TIMESTAMP`, `DATE`, `BOOLEAN`, row by row |
+| `smallblobs` | Fetch 2,000 rows, each with a text BLOB of 500 characters, and read every BLOB |
 | `blobw1`, `blobw10` | Insert a row with a 1 MB or 10 MB binary BLOB, then commit |
 | `blobr1`, `blobr10` | Select a 1 MB or 10 MB BLOB and read all of it |
 | `fetchfb4` | Firebird 4 and later: fetch 10,000 rows of `INT128`, `DECFLOAT(34)`, `TIMESTAMP WITH TIME ZONE` |
@@ -37,7 +39,7 @@ returns something that is checked (row counts, sums, the MD5 of the BLOB), so al
 - Wall time is measured with `hrtime()`. Client CPU time is user + system time of the PHP process from `getrusage()`.
 - All tests except `connect` run inside one transaction that is committed at the end; the commit is part of the time.
 - The server reports the protocol version, wire encryption and authentication plugin of each driver's
-  connection (`MON$ATTACHMENTS`); they are printed in the report. Wire compression is off for all drivers.
+  connection (`MON$ATTACHMENTS`); they are printed in the report. Wire compression is off for all drivers except `pure-pdo+zlib`.
 
 What the numbers do not say: the drivers return different PHP types for some columns (`pdo_firebird` gives
 `DOUBLE PRECISION` as a string, php-firebird as a float), which is part of each API. A test that fails with a

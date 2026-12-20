@@ -8,7 +8,7 @@ use FirebirdPure\FirebirdException;
 
 /**
  * The TCP connection: buffered output, a read buffer the parsers index directly,
- * and the optional wire encryption.
+ * the optional wire compression and the optional wire encryption (data is compressed first, then encrypted).
  *
  * @internal
  */
@@ -23,6 +23,8 @@ final class Channel
     private string $out = '';
     private ?Cipher $enc = null;
     private ?Cipher $dec = null;
+    private ?\DeflateContext $deflate = null;
+    private ?\InflateContext $inflate = null;
 
     public function __construct(string $host, int $port, float $timeout)
     {
@@ -78,6 +80,27 @@ final class Channel
         return $this->enc !== null;
     }
 
+    /** Switch zlib compression on for everything sent and received from now on, including bytes already received and not read. */
+    public function startCompression(): void
+    {
+        $this->flush();
+        $this->deflate = deflate_init(ZLIB_ENCODING_DEFLATE);
+        $this->inflate = inflate_init(ZLIB_ENCODING_DEFLATE);
+        $rest = substr($this->buf, $this->pos);
+        $this->buf = $rest === '' ? '' : $this->inflate($rest);
+        $this->pos = 0;
+    }
+
+    private function inflate(string $data): string
+    {
+        $out = @inflate_add($this->inflate, $data, ZLIB_SYNC_FLUSH);
+        if ($out === false) {
+            $this->close();
+            throw $this->lost('the compressed data from the server is damaged');
+        }
+        return $out;
+    }
+
     /** Queue bytes; they go out on the next flush() or read. */
     public function write(string $bytes): void
     {
@@ -93,6 +116,9 @@ final class Channel
         $this->out = '';
         if ($this->sock === null) {
             throw $this->lost('connection is closed');
+        }
+        if ($this->deflate !== null) {
+            $data = deflate_add($this->deflate, $data, ZLIB_SYNC_FLUSH);
         }
         if ($this->enc !== null) {
             $data = $this->enc->process($data);
@@ -129,7 +155,10 @@ final class Channel
                 $this->close();
                 throw $this->lost(!empty($meta['timed_out']) ? 'timeout reading data from the connection' : 'error reading data from the connection');
             }
-            $this->buf .= $this->dec !== null ? $this->dec->process($chunk) : $chunk;
+            if ($this->dec !== null) {
+                $chunk = $this->dec->process($chunk);
+            }
+            $this->buf .= $this->inflate !== null ? $this->inflate($chunk) : $chunk;
         }
     }
 

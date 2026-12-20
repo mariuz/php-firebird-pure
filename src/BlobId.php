@@ -12,12 +12,16 @@ final class BlobId
     /** @var string 8 raw bytes */
     public string $id;
 
-    public function __construct(string $id)
+    /** The content, when the server sent it along with the row (protocol 19, BLOBs up to 64 KB); otherwise null */
+    public ?string $data;
+
+    public function __construct(string $id, ?string $data = null)
     {
         if (\strlen($id) !== 8) {
             throw new \InvalidArgumentException('A BLOB id has 8 bytes');
         }
         $this->id = $id;
+        $this->data = $data;
     }
 
     /**

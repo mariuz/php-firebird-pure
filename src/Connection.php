@@ -11,7 +11,7 @@ use FirebirdPure\Wire\Srp;
 
 /**
  * One attachment to a Firebird database, speaking the Firebird wire protocol
- * (versions 13 to 17, that is Firebird 3.0 and newer) over TCP.
+ * (versions 13 to 19, that is Firebird 3.0 and newer) over TCP.
  *
  * This is the low-level API the PDO-style and ibase-style wrappers are built on.
  * Transactions are plain integer handles.
@@ -46,6 +46,7 @@ final class Connection
     private const OP_ACCEPT_DATA = 94;
     private const OP_CRYPT = 96;
     private const OP_COND_ACCEPT = 98;
+    private const OP_INLINE_BLOB = 114;
 
     private const CNCT_USER = 1;
     private const CNCT_HOST = 4;
@@ -115,6 +116,17 @@ final class Connection
     private ?string $serverVersion = null;
     /** @var array<int,string>|null */
     private static ?array $messages = null;
+    /** True when the server agreed to wire compression */
+    public bool $compressed = false;
+    /** BLOBs up to this size (at most 65535 bytes, segment headers included) come along with the rows; 0: never */
+    public int $inlineBlobSize = 65535;
+    /**
+     * BLOBs the server sent ahead of the row it is about to send: raw id => content.
+     *
+     * @internal
+     * @var array<string,string>
+     */
+    public array $inlineBlobs = [];
 
     /**
      * Connect and attach to (or create) a database.
@@ -126,6 +138,10 @@ final class Connection
      *  - wireCrypt: true (default: encrypt when the server offers a plugin we have; the session is in
      *    clear when it does not, see $cryptPlugin), "required" (fail when it does not), false (never)
      *  - cryptPlugin: force "ChaCha64", "ChaCha" or "Arc4"; fails when the server does not offer it
+     *  - wireCompression: true to ask for zlib compression (default false; needs ext-zlib). See $compressed
+     *  - inlineBlobSize: largest BLOB the server may send along with a row (default and maximum 65535 bytes,
+     *    0 to switch it off); needs protocol 19
+     *  - maxProtocol: highest protocol version to offer, 13 to 19 (default)
      *  - authPlugin: "Srp256" (default) or "Srp"
      *  - timeout: seconds for connecting and for every read (default: none)
      *  - create: true to create the database instead of attaching; pageSize (default 8192)
@@ -158,9 +174,19 @@ final class Connection
             throw new \InvalidArgumentException('No database given');
         }
 
+        $this->inlineBlobSize = max(0, min(65535, (int) ($options['inlineBlobSize'] ?? 65535)));
+        $maxProtocol = (int) ($options['maxProtocol'] ?? 19);
+        if ($maxProtocol < 13 || $maxProtocol > 19) {
+            throw new \InvalidArgumentException('maxProtocol must be between 13 and 19');
+        }
+        $compress = !empty($options['wireCompression']);
+        if ($compress && !\function_exists('inflate_init')) {
+            throw new \RuntimeException('Wire compression needs the zlib extension');
+        }
+
         $this->ch = new Channel($host, $port, (float) ($options['timeout'] ?? 0));
         try {
-            $authData = $this->handshake($database, $user, $password, $authPlugin, $wireCrypt, $forcePlugin);
+            $authData = $this->handshake($database, $user, $password, $authPlugin, $wireCrypt, $forcePlugin, $maxProtocol, $compress);
             // checked before anything but the login has been sent
             if ($this->cryptPlugin === null && ($forcePlugin !== null || ($options['wireCrypt'] ?? null) === 'required')) {
                 throw new FirebirdException('Wire encryption was required, but the server does not offer it', [335545064], -902, '28000');
@@ -188,7 +214,7 @@ final class Connection
         return pack('N', $n) . $s . str_repeat("\0", (4 - $n) & 3);
     }
 
-    private function handshake(string $database, string $user, string $password, string $authPlugin, bool $wireCrypt, ?string $forcePlugin): ?string
+    private function handshake(string $database, string $user, string $password, string $authPlugin, bool $wireCrypt, ?string $forcePlugin, int $maxProtocol, bool $compress): ?string
     {
         $ch = $this->ch;
         $srp = new Srp();
@@ -208,14 +234,14 @@ final class Connection
             . $param(self::CNCT_HOST, substr((string) (gethostname() ?: 'localhost'), 0, 255))
             . $param(self::CNCT_USER_VERIFICATION, '');
 
-        $versions = [13, 14, 15, 16, 17];
+        $versions = range(13, $maxProtocol);
         $packet = pack('N4', self::OP_CONNECT, self::OP_ATTACH, 3, 1)
             . self::xdrBytes($database)
             . pack('N', \count($versions))
             . self::xdrBytes($uid);
         foreach ($versions as $w => $v) {
-            // version, architecture (generic), minimum type, maximum type (lazy send), weight
-            $packet .= pack('N5', 0xFFFF8000 | $v, 1, 0, 5, ($w + 1) * 2);
+            // version, architecture (generic), minimum type, maximum type (lazy send; 0x100: compression), weight
+            $packet .= pack('N5', 0xFFFF8000 | $v, 1, 0, $compress ? 0x105 : 5, ($w + 1) * 2);
         }
         $ch->write($packet);
 
@@ -235,9 +261,6 @@ final class Connection
         $this->protocol = $ch->readInt() & 0xFF;
         $ch->readInt(); // architecture
         $acceptType = $ch->readInt();
-        if ($acceptType & 0x100) {
-            throw new FirebirdException('The server turned wire compression on, which this driver does not implement');
-        }
         if ($op === self::OP_ACCEPT) {
             throw new FirebirdException('The server did not start SRP authentication (protocol ' . $this->protocol . ')');
         }
@@ -246,6 +269,11 @@ final class Connection
         $plugin = $ch->readBuffer();
         $isAuthenticated = $ch->readInt();
         $ch->readBuffer(); // keys
+        if ($acceptType & 0x100) {
+            // everything after this packet is compressed, in both directions
+            $ch->startCompression();
+            $this->compressed = true;
+        }
 
         $authData = '';
         $sessionKey = '';
@@ -501,6 +529,13 @@ final class Connection
         while (true) {
             $op = $ch->readInt();
             if ($op === self::OP_DUMMY) {
+                continue;
+            }
+            if ($op === self::OP_INLINE_BLOB) {
+                $ch->readInt(); // transaction
+                $id = $ch->readBytes(8);
+                $ch->readBuffer(); // the reply to isc_blob_info
+                $this->inlineBlobs[$id] = self::joinSegments($ch->readBuffer());
                 continue;
             }
             if ($op === self::OP_RESPONSE && $this->lazy > 0) {
@@ -840,19 +875,7 @@ final class Connection
         $data = '';
         while (true) {
             [$state, , $buf] = $this->response();
-            $n = \strlen($buf);
-            if ($n > 0) {
-                $first = \ord($buf[0]) | (\ord($buf[1]) << 8);
-                if ($first + 2 === $n) {
-                    $data .= substr($buf, 2);
-                } else {
-                    for ($p = 0; $p + 2 <= $n;) {
-                        $ln = \ord($buf[$p]) | (\ord($buf[$p + 1]) << 8);
-                        $data .= substr($buf, $p + 2, $ln);
-                        $p += 2 + $ln;
-                    }
-                }
-            }
+            $data .= self::joinSegments($buf);
             if ($state === 2) {
                 break;
             }
@@ -931,8 +954,20 @@ final class Connection
         $this->ch->write(pack('N4', self::OP_GET_SEGMENT, $handle, $length + 2, 0));
         [$state, , $buf] = $this->response();
         $eof = $state === 2;
-        $data = '';
+        return self::joinSegments($buf);
+    }
+
+    /** Segments, each with a 2-byte length in front, to the plain content. */
+    private static function joinSegments(string $buf): string
+    {
         $n = \strlen($buf);
+        if ($n < 2) {
+            return '';
+        }
+        if ((\ord($buf[0]) | (\ord($buf[1]) << 8)) + 2 === $n) {
+            return substr($buf, 2);
+        }
+        $data = '';
         for ($p = 0; $p + 2 <= $n;) {
             $ln = \ord($buf[$p]) | (\ord($buf[$p + 1]) << 8);
             $data .= substr($buf, $p + 2, $ln);

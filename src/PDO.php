@@ -69,7 +69,7 @@ class PDO extends \PDO
             'charset' => $parts['charset'] ?? 'NONE',
             'role' => $parts['role'] ?? '',
         ];
-        foreach (['wireCrypt', 'timeout', 'cryptPlugin', 'authPlugin', 'timeZone'] as $k) {
+        foreach (['wireCrypt', 'timeout', 'cryptPlugin', 'authPlugin', 'timeZone', 'wireCompression', 'inlineBlobSize', 'maxProtocol'] as $k) {
             if (\array_key_exists($k, $options)) {
                 $connOptions[$k] = $options[$k];
                 unset($options[$k]);
@@ -214,7 +214,13 @@ class PDO extends \PDO
         $this->error = ['00000', null, null];
         try {
             [$sql, $names] = Dsn::rewriteNamed($query);
-            $st = $this->getConnection()->prepare($this->tr(), $sql);
+            $conn = $this->getConnection();
+            $scroll = ($options[\PDO::ATTR_CURSOR] ?? \PDO::CURSOR_FWDONLY) === \PDO::CURSOR_SCROLL;
+            if ($scroll && $conn->protocol < 18) {
+                throw new FirebirdException('Scrollable cursors over the network need Firebird 5 or later', [335544378], -901, '0A000');
+            }
+            $st = $conn->prepare($this->tr(), $sql);
+            $st->scrollable = $scroll;
         } catch (FirebirdException $e) {
             return $this->raise($e);
         }

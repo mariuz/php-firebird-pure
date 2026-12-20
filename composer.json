@@ -14,6 +14,7 @@
         "ext-gmp": "Fast big integers for SRP authentication (ext-gmp or ext-bcmath is required)",
         "ext-bcmath": "Big integers for SRP authentication when ext-gmp is missing",
         "ext-openssl": "ChaCha20 wire encryption (without it only Arc4, or no encryption, is possible)",
+        "ext-zlib": "Wire compression (off unless asked for)",
         "ext-pdo": "Needed for the PDO-style API (FirebirdPure\\PDO extends \\PDO); the PDO core only, no driver"
     },
     "autoload": {

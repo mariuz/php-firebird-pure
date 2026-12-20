@@ -249,9 +249,21 @@ class PDOStatement extends \PDOStatement
     }
 
     /** One row as a list, converted to what pdo_firebird returns; null at the end. */
-    private function row(): ?array
+    private function row(int $orientation = \PDO::FETCH_ORI_NEXT, int $offset = 0): ?array
     {
-        $row = $this->st->fetch();
+        $st = $this->st;
+        if ($orientation === \PDO::FETCH_ORI_NEXT || !$st->scrollable) {
+            $row = $st->fetch(); // like pdo_firebird, a forward-only cursor ignores the orientation
+        } else {
+            $row = match ($orientation) {
+                \PDO::FETCH_ORI_PRIOR => $st->fetchPrior(),
+                \PDO::FETCH_ORI_FIRST => $st->fetchFirst(),
+                \PDO::FETCH_ORI_LAST => $st->fetchLast(),
+                \PDO::FETCH_ORI_ABS => $st->fetchAbsolute($offset),
+                \PDO::FETCH_ORI_REL => $st->fetchRelative($offset),
+                default => throw new \ValueError('PDOStatement::fetch(): Argument #2 ($cursorOrientation) must be one of the PDO::FETCH_ORI_* constants'),
+            };
+        }
         if ($row === null) {
             return null;
         }
@@ -328,7 +340,7 @@ class PDOStatement extends \PDOStatement
             $this->prepareFetch();
         }
         try {
-            $row = $this->row();
+            $row = $this->row($cursorOrientation, $cursorOffset);
         } catch (FirebirdException $e) {
             return $this->pdo->raise($e, $this);
         }

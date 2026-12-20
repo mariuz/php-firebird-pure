@@ -418,7 +418,7 @@ final class Runtime
                 switch ($how) {
                     case 'b':
                         $row[$i] = ($flags & IBASE_FETCH_BLOBS)
-                            ? $result->trans->link->conn->readBlob($result->trans->handle, $v->id)
+                            ? ($v->data ?? $result->trans->link->conn->readBlob($result->trans->handle, $v->id))
                             : (string) $v;
                         break;
                     case 's':
