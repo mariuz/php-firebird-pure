@@ -269,6 +269,8 @@ a test here, 1,000 of 1,000 prepares of `execute procedure p` over protocol 19 t
 This driver's protocol 20 connections always send the flags and are not affected; with `maxProtocol` below 20 they are. The
 tests here were run on a freshly started Firebird 6 server, one suite at a time. The same server also reports nonsense line
 and column numbers when a string is left open with that flag.
+A reproduction with only Firebird's own isql and a draft report for the Firebird project are in
+[upstream/firebird6-stale-prepare-flags](upstream/firebird6-stale-prepare-flags/ISSUE.md); it has not been filed yet.
 
 Result on 20 December 2026: the 69 tests pass with PHP 8.1.34, 8.2.37, 8.3.38, 8.4.29, 8.5.14 and 8.6.1, each against
 Firebird 3.0.14, 4.0.7, 5.0.4 and 6.0.0.2610 (snapshot), all with `WireCrypt = Required`. With PHP 8.6.1 they also pass
