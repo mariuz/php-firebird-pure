@@ -1,0 +1,132 @@
+<?php
+
+declare(strict_types=1);
+
+namespace FirebirdPure\Tests\Server;
+
+use FirebirdPure\Tests\Support\Server;
+use PHPUnit\Framework\TestCase;
+
+/**
+ * The ibase_* functions exist once per process: either the extension's or this library's.
+ * So the scenario (tests/scenarios/ibase.php) runs in child processes, without the
+ * extension for this library and, when it is installed, with it for comparison.
+ */
+final class IbaseTest extends TestCase
+{
+    /** @return array<string,mixed> */
+    private function scenario(bool $withExtension): array
+    {
+        $db = Server::createDatabase('ibase');
+        try {
+            $php = escapeshellarg(PHP_BINARY);
+            if (!$withExtension && \extension_loaded('interbase')) {
+                // no php.ini, so the extension is not loaded; add back what the driver uses
+                $php .= ' -n';
+                foreach (['gmp', 'bcmath', 'openssl'] as $ext) {
+                    if (\extension_loaded($ext) && is_file(\ini_get('extension_dir') . "/$ext." . PHP_SHLIB_SUFFIX)) {
+                        $php .= ' -d extension=' . $ext;
+                    }
+                }
+            }
+            $cmd = $php . ' ' . escapeshellarg(\dirname(__DIR__) . '/scenarios/ibase.php') . ' ' . escapeshellarg(Server::name($db)) . ' '
+                . escapeshellarg(Server::user()) . ' ' . escapeshellarg(Server::password()) . ' ' . Server::major() . ' 2>&1';
+            $text = (string) shell_exec($cmd);
+            $out = json_decode($text, true);
+            self::assertIsArray($out, "The scenario did not finish:\n" . substr($text, 0, 3000));
+            self::assertSame($withExtension ? 'extension' : 'pure', $out['implementation']);
+            return $out;
+        } finally {
+            Server::dropDatabase($db);
+        }
+    }
+
+    public function testScenario(): void
+    {
+        if (\extension_loaded('interbase') && !\function_exists('shell_exec')) {
+            self::markTestSkipped('Needs shell_exec to run without the interbase extension');
+        }
+        $out = $this->scenario(false);
+        self::assertSame('handle', $out['connect']);
+        self::assertTrue($out['connect again is same link']);
+        self::assertTrue($out['create table']);
+        self::assertSame(17, $out['num params']);
+        self::assertSame(1, $out['insert 1']);
+        self::assertSame(17, $out['num fields']);
+        self::assertSame(['ID', 'ID', 'T', '4', 'INTEGER'], [$out['field info'][0]['name'], $out['field info'][0]['alias'],
+            $out['field info'][0]['relation'], $out['field info'][0]['length'], $out['field info'][0]['type']]);
+        self::assertSame('NUMERIC(18,4)', $out['field info'][1]['type']);
+        self::assertCount(3, $out['fetch assoc text']);
+        self::assertSame('héllo ☃', $out['fetch assoc text'][0]['S']);
+        self::assertSame('1234.5678', $out['fetch assoc text'][0]['N']);
+        self::assertSame('text blob ☃', $out['fetch assoc text'][0]['BT']);
+        self::assertFalse($out['fetch past end']);
+        self::assertSame(['string', 18, '0x', false], $out['blob id shape']);
+        self::assertSame(['text', ' blob ☃', ''], $out['blob get']);
+        self::assertSame([[2], [3], false], $out['query with params']);
+        self::assertSame(2, $out['update result']);
+        self::assertTrue($out['update none']);
+        self::assertSame(0, $out['affected none']);
+        self::assertSame(['handle', [10, 'ret']], $out['insert returning']);
+        self::assertSame([0], $out['after rollback']);
+        self::assertSame([1], $out['after commit']);
+        self::assertSame(['READ COMMITTED'], $out['isolation committed']);
+        self::assertSame(['SNAPSHOT'], $out['isolation default']);
+        self::assertSame(['CONSISTENCY'], $out['isolation consistency']);
+        self::assertFalse($out['read only insert']);
+        self::assertSame(-817, $out['read only errcode']);
+        self::assertSame([0], $out['uncommitted invisible']);
+        self::assertSame([1], $out['committed visible']);
+        self::assertSame(-104, $out['syntax errcode']);
+        self::assertSame(-204, $out['unknown table errcode']);
+        self::assertSame(-803, $out['duplicate errcode']);
+        self::assertFalse($out['errmsg after ok']);
+        self::assertFalse($out['bad login']);
+        self::assertSame(-902, $out['bad login errcode']);
+        self::assertSame(['first second'], $out['blob read back']);
+        self::assertSame([320000, true], $out['large blob']);
+        self::assertSame(320000, $out['blob get loop']);
+        self::assertSame(['imported from a file'], $out['blob import']);
+        self::assertSame([1, 11, 12], $out['gen_id']);
+        self::assertSame([[10, 'x'], [15, 'x'], false], $out['selectable procedure']);
+        self::assertSame(['handle', [6]], $out['executable procedure']);
+        self::assertSame([3000, 4498500, [2999, 'row 2999']], $out['many rows']);
+        self::assertSame([2], $out['fbird twin']);
+        self::assertTrue($out['close']);
+        if (Server::major() >= 4) {
+            self::assertSame('170141183460469231731687303715884105727', $out['firebird 4 types'][0]['I128']);
+            self::assertSame('2026-12-20 18:45:01 Europe/Bucharest', $out['firebird 4 types'][0]['TSTZ']);
+        }
+    }
+
+    /** The same scenario through php-firebird and through this library must give the same results. */
+    public function testSameResultsAsPhpFirebird(): void
+    {
+        if (!\extension_loaded('interbase')) {
+            self::markTestSkipped('The interbase extension (php-firebird) is not loaded, nothing to compare with');
+        }
+        $ext = $this->scenario(true);
+        $pure = $this->scenario(false);
+        unset($ext['implementation'], $pure['implementation']);
+        // Known, wanted differences (README, "Differences from php-firebird"):
+        // 1. php-firebird 6.1.1 calls INT128 and NUMERIC(38) columns "VARCHAR"; this library names the type
+        if (isset($ext['firebird 4 field info'])) {
+            self::assertSame(['VARCHAR', 'VARCHAR'], \array_slice($ext['firebird 4 field info'], 0, 2));
+            self::assertSame(['INT128', 'NUMERIC(38,4)'], \array_slice($pure['firebird 4 field info'], 0, 2));
+            $ext['firebird 4 field info'] = \array_slice($ext['firebird 4 field info'], 2);
+            $pure['firebird 4 field info'] = \array_slice($pure['firebird 4 field info'], 2);
+        }
+        // 2. a Firebird 5 client library against a Firebird 6 server quotes object names in messages twice
+        if (Server::major() >= 6) {
+            $ext['warnings'] = str_replace('""', '"', $ext['warnings']);
+        }
+        self::assertSame(array_keys($ext), array_keys($pure));
+        $different = [];
+        foreach ($ext as $label => $value) {
+            if (json_encode($value) !== json_encode($pure[$label])) {
+                $different[$label] = ['php-firebird' => $value, 'firebird-pure' => $pure[$label]];
+            }
+        }
+        self::assertSame([], $different, (string) json_encode($different, JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR | JSON_PRETTY_PRINT));
+    }
+}

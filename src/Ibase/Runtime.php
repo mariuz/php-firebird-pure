@@ -1,0 +1,736 @@
+<?php
+
+declare(strict_types=1);
+
+namespace FirebirdPure\Ibase;
+
+use FirebirdPure\BlobId;
+use FirebirdPure\Column;
+use FirebirdPure\Connection;
+use FirebirdPure\Dsn;
+use FirebirdPure\FirebirdException;
+use FirebirdPure\Statement;
+
+/**
+ * What the ibase_* functions of this library do. The functions themselves (src/ibase.php)
+ * only forward here. Handles are objects (Link, Trans, Query, Result, Blob), not resources.
+ */
+final class Runtime
+{
+    public const VERSION = '0.1.0';
+
+    /** PHP date() patterns, like the ibase.dateformat / timeformat / timestampformat settings of php-firebird 6.1.1 */
+    public static string $dateFormat = 'Y-m-d';
+    public static string $timeFormat = 'H:i:s';
+    public static string $timestampFormat = 'Y-m-d H:i:s';
+    /** Used when ibase_connect() is called without them (the extension reads ibase.default_* from php.ini) */
+    public static ?string $defaultUser = null;
+    public static ?string $defaultPassword = null;
+    public static ?string $defaultCharset = null;
+    public static ?string $defaultDatabase = null;
+    /** Extra options for every new connection (wireCrypt, timeout, ...) */
+    public static array $connectionOptions = [];
+
+    /** @var array<string,Link> */
+    private static array $links = [];
+    private static ?Link $default = null;
+    private static string|false $errmsg = false;
+    private static int|false $errcode = false;
+
+    // ------------------------------------------------------------------ errors
+
+    private static function reset(): void
+    {
+        self::$errmsg = false;
+        self::$errcode = false;
+    }
+
+    /** @return false */
+    private static function fail(string $fn, \Throwable $e): bool
+    {
+        if ($e instanceof FirebirdException) {
+            self::$errmsg = str_replace("\n", ' ', $e->getMessage()) . ' ';
+            self::$errcode = $e->sqlCode;
+        } else {
+            self::$errmsg = $e->getMessage();
+            self::$errcode = -999;
+        }
+        trigger_error($fn . '(): ' . self::$errmsg, E_USER_WARNING);
+        return false;
+    }
+
+    public static function errmsg(): string|false
+    {
+        return self::$errmsg;
+    }
+
+    public static function errcode(): int|false
+    {
+        return self::$errcode;
+    }
+
+    // ------------------------------------------------------------------ links
+
+    public static function connect(string $fn, ?string $database, ?string $username, ?string $password, ?string $charset, mixed $buffers, mixed $dialect, ?string $role): Link|false
+    {
+        self::reset();
+        $database ??= self::$defaultDatabase ?? (ini_get('ibase.default_db') ?: null);
+        $username ??= self::$defaultUser ?? (ini_get('ibase.default_user') ?: (getenv('ISC_USER') ?: ''));
+        $password ??= self::$defaultPassword ?? (ini_get('ibase.default_password') ?: (getenv('ISC_PASSWORD') ?: ''));
+        $charset ??= self::$defaultCharset ?? (ini_get('ibase.default_charset') ?: 'NONE');
+        if ($database === null || $database === '') {
+            return self::fail($fn, new \InvalidArgumentException('No database given'));
+        }
+        $key = implode("\0", [$database, $username, $password, strtoupper($charset), (string) $role]);
+        $link = self::$links[$key] ?? null;
+        if ($link !== null && $link->conn->isOpen()) {
+            return self::$default = $link;
+        }
+        try {
+            $conn = new Connection(Dsn::parseDatabase($database) + [
+                'user' => $username,
+                'password' => $password,
+                'charset' => $charset,
+                'role' => (string) $role,
+            ] + self::$connectionOptions);
+        } catch (\Throwable $e) {
+            return self::fail($fn, $e);
+        }
+        $link = new Link($conn, $key);
+        self::$links[$key] = $link;
+        return self::$default = $link;
+    }
+
+    private static function link(mixed $link = null): Link
+    {
+        if ($link === null) {
+            $link = self::$default;
+            if ($link === null) {
+                throw new \TypeError('A link to the server could not be established');
+            }
+        }
+        if (!$link instanceof Link) {
+            throw new \TypeError('supplied argument is not a valid Firebird/InterBase link');
+        }
+        if (!$link->conn->isOpen()) {
+            throw new \TypeError('supplied resource is not a valid Firebird/InterBase link resource');
+        }
+        return $link;
+    }
+
+    /** The transaction a call works in: the given one, or the default transaction of the given (or default) link. */
+    private static function trans(mixed $linkOrTrans = null): Trans
+    {
+        if ($linkOrTrans instanceof Trans) {
+            if ($linkOrTrans->handle === 0) {
+                throw new \TypeError('supplied resource is not a valid Firebird/InterBase transaction resource');
+            }
+            return $linkOrTrans;
+        }
+        $link = self::link($linkOrTrans);
+        if ($link->default === null) {
+            $link->default = new Trans($link, $link->conn->startTransaction(), true);
+        }
+        return $link->default;
+    }
+
+    public static function close(mixed $link = null): bool
+    {
+        self::reset();
+        $link = self::link($link);
+        try {
+            $link->close();
+        } catch (\Throwable $e) {
+            return self::fail('ibase_close', $e);
+        } finally {
+            unset(self::$links[$link->key]);
+        }
+        return true;
+    }
+
+    public static function dropDb(mixed $link = null): bool
+    {
+        self::reset();
+        $link = self::link($link);
+        try {
+            $link->endAll();
+            $link->conn->dropDatabase();
+        } catch (\Throwable $e) {
+            return self::fail('ibase_drop_db', $e);
+        } finally {
+            unset(self::$links[$link->key]);
+        }
+        return true;
+    }
+
+    // ------------------------------------------------------------------ transactions
+
+    public static function startTrans(array $args): Trans|false
+    {
+        self::reset();
+        $flags = 0;
+        $link = null;
+        foreach ($args as $a) {
+            if ($a instanceof Link) {
+                if ($link !== null && $link !== $a) {
+                    return self::fail('ibase_trans', new \RuntimeException('Transactions over more than one database are not implemented by firebird-pure'));
+                }
+                $link = $a;
+            } elseif (\is_int($a)) {
+                $flags |= $a;
+            }
+        }
+        try {
+            $link = self::link($link);
+            $tpb = \chr(Connection::TPB_VERSION3) . \chr(($flags & IBASE_READ) ? Connection::TPB_READ : Connection::TPB_WRITE);
+            if ($flags & IBASE_COMMITTED) {
+                $tpb .= \chr(Connection::TPB_READ_COMMITTED)
+                    . \chr(($flags & IBASE_REC_NO_VERSION) ? Connection::TPB_NO_REC_VERSION : Connection::TPB_REC_VERSION);
+            } elseif ($flags & IBASE_CONSISTENCY) {
+                $tpb .= \chr(Connection::TPB_CONSISTENCY);
+            } else {
+                $tpb .= \chr(Connection::TPB_CONCURRENCY);
+            }
+            $tpb .= \chr(($flags & IBASE_NOWAIT) ? Connection::TPB_NOWAIT : Connection::TPB_WAIT);
+            $tr = new Trans($link, $link->conn->startTransaction($tpb), false);
+            $link->trans[spl_object_id($tr)] = $tr;
+            return $tr;
+        } catch (FirebirdException $e) {
+            return self::fail('ibase_trans', $e);
+        }
+    }
+
+    /** @param string $how commit, rollback, commit_ret or rollback_ret */
+    public static function endTrans(string $how, mixed $linkOrTrans): bool
+    {
+        self::reset();
+        if ($linkOrTrans instanceof Trans) {
+            $tr = $linkOrTrans;
+            if ($tr->handle === 0) {
+                throw new \TypeError('supplied resource is not a valid Firebird/InterBase transaction resource');
+            }
+        } else {
+            $link = self::link($linkOrTrans);
+            $tr = $link->default;
+            if ($tr === null) {
+                return true; // nothing was done in the default transaction
+            }
+        }
+        try {
+            $conn = $tr->link->conn;
+            switch ($how) {
+                case 'commit':
+                    $h = $tr->handle;
+                    $tr->finish();
+                    $conn->commit($h);
+                    break;
+                case 'rollback':
+                    $h = $tr->handle;
+                    $tr->finish();
+                    $conn->rollback($h);
+                    break;
+                case 'commit_ret':
+                    $conn->commitRetaining($tr->handle);
+                    break;
+                case 'rollback_ret':
+                    $conn->rollbackRetaining($tr->handle);
+                    break;
+            }
+        } catch (FirebirdException $e) {
+            return self::fail('ibase_' . $how, $e);
+        }
+        return true;
+    }
+
+    // ------------------------------------------------------------------ queries
+
+    /**
+     * Split the leading arguments of ibase_query() / ibase_prepare(): [link], [transaction], query.
+     *
+     * @return array{0:Trans,1:string,2:array}
+     */
+    private static function queryArgs(array $args): array
+    {
+        $ctx = null;
+        while ($args && !\is_string($args[0])) {
+            $a = array_shift($args);
+            if ($a instanceof Trans) {
+                $ctx = $a;
+            } elseif ($a instanceof Link) {
+                $ctx ??= $a;
+            } elseif ($a !== null) {
+                throw new \TypeError('ibase: the first arguments must be a link, a transaction or the query');
+            }
+        }
+        if (!$args) {
+            throw new \ArgumentCountError('ibase: no query given');
+        }
+        $sql = array_shift($args);
+        return [self::trans($ctx), $sql, $args];
+    }
+
+    public static function query(array $args): Result|int|bool
+    {
+        self::reset();
+        [$tr, $sql, $bind] = self::queryArgs($args);
+        try {
+            $st = $tr->link->conn->prepare($tr->handle, $sql);
+            $st->fetchBlobs = false;
+            return self::run('ibase_query', $st, $tr, $bind, true);
+        } catch (FirebirdException $e) {
+            return self::fail('ibase_query', $e);
+        }
+    }
+
+    public static function prepare(array $args): Query|false
+    {
+        self::reset();
+        [$tr, $sql] = self::queryArgs($args);
+        try {
+            $st = $tr->link->conn->prepare($tr->handle, $sql);
+            $st->fetchBlobs = false;
+            return new Query($st, $tr);
+        } catch (FirebirdException $e) {
+            return self::fail('ibase_prepare', $e);
+        }
+    }
+
+    public static function execute(mixed $query, array $bind): Result|int|bool
+    {
+        self::reset();
+        if (!$query instanceof Query || $query->st === null) {
+            throw new \TypeError('ibase_execute(): supplied resource is not a valid Firebird/InterBase query resource');
+        }
+        $tr = $query->trans;
+        if ($tr->handle === 0) {
+            // the default transaction it was prepared in has ended: carry on in the current one
+            $tr = $query->trans = self::trans($tr->link);
+        }
+        try {
+            return self::run('ibase_execute', $query->st, $tr, $bind, false);
+        } catch (FirebirdException $e) {
+            return self::fail('ibase_execute', $e);
+        }
+    }
+
+    private static function run(string $fn, Statement $st, Trans $tr, array $bind, bool $owned): Result|int|bool
+    {
+        $n = \count($st->params);
+        if (\count($bind) < $n) {
+            if ($owned) {
+                $st->free();
+            }
+            trigger_error("$fn(): Statement expects $n arguments, " . \count($bind) . ' given', E_USER_WARNING);
+            return false;
+        }
+        $values = [];
+        foreach ($st->params as $i => $p) {
+            $v = $bind[$i];
+            if ($p->type === Column::SQL_BLOB && \is_string($v) && \strlen($v) === 18 && preg_match('/^0x[0-9a-fA-F]{16}$/', $v)) {
+                $v = BlobId::fromString($v);
+            }
+            $values[] = $v;
+        }
+        $hasRows = (bool) $st->columns;
+        try {
+            $st->execute($tr->handle, $values, !$hasRows);
+        } catch (FirebirdException $e) {
+            if ($owned) {
+                $st->free();
+            }
+            throw $e;
+        }
+        if ($hasRows) {
+            if ($st->hasCursor()) {
+                $tr->cursors[$st] = true;
+            }
+            return new Result($st, $tr, $owned);
+        }
+        $affected = \in_array($st->type, [Statement::TYPE_INSERT, Statement::TYPE_UPDATE, Statement::TYPE_DELETE], true) ? $st->affectedRows() : 0;
+        $tr->affected = $affected;
+        if ($owned) {
+            $st->free();
+        }
+        return $affected > 0 ? $affected : true;
+    }
+
+    public static function freeQuery(mixed $query): bool
+    {
+        self::reset();
+        if (!$query instanceof Query) {
+            throw new \TypeError('ibase_free_query(): supplied resource is not a valid Firebird/InterBase query resource');
+        }
+        if ($query->st !== null) {
+            $query->st->free();
+            $query->st = null;
+        }
+        return true;
+    }
+
+    public static function freeResult(mixed $result): bool
+    {
+        self::reset();
+        self::result($result)->free();
+        return true;
+    }
+
+    private static function result(mixed $result): Result
+    {
+        if (!$result instanceof Result) {
+            throw new \TypeError('supplied resource is not a valid Firebird/InterBase result resource');
+        }
+        return $result;
+    }
+
+    public static function affectedRows(mixed $linkOrTrans = null): int
+    {
+        self::reset();
+        if ($linkOrTrans instanceof Trans) {
+            return $linkOrTrans->affected;
+        }
+        $link = self::link($linkOrTrans);
+        return $link->default ? $link->default->affected : 0;
+    }
+
+    // ------------------------------------------------------------------ fetching
+
+    /** @return array<int,mixed>|false */
+    public static function fetchRow(string $fn, mixed $result, int $flags): array|false
+    {
+        self::reset();
+        $result = self::result($result);
+        if ($result->st === null) {
+            return false;
+        }
+        try {
+            $row = $result->st->fetch();
+            if ($row === null) {
+                return false;
+            }
+            if ($result->convert === null) {
+                $result->convert = self::conversions($result->st);
+            }
+            foreach ($result->convert as $i => $how) {
+                $v = $row[$i];
+                if ($v === null) {
+                    continue;
+                }
+                switch ($how) {
+                    case 'b':
+                        $row[$i] = ($flags & IBASE_FETCH_BLOBS)
+                            ? $result->trans->link->conn->readBlob($result->trans->handle, $v->id)
+                            : (string) $v;
+                        break;
+                    case 's':
+                        if ($flags & IBASE_UNIXTIME) {
+                            $row[$i] = (int) strtotime($v);
+                        } elseif (self::$timestampFormat !== 'Y-m-d H:i:s') {
+                            $row[$i] = date_create_immutable($v)->format(self::$timestampFormat);
+                        }
+                        break;
+                    case 'd':
+                        if ($flags & IBASE_UNIXTIME) {
+                            $row[$i] = (int) strtotime($v . ' 00:00:00');
+                        } elseif (self::$dateFormat !== 'Y-m-d') {
+                            $row[$i] = date_create_immutable($v)->format(self::$dateFormat);
+                        }
+                        break;
+                    case 't':
+                        if ($flags & IBASE_UNIXTIME) {
+                            $row[$i] = (int) strtotime('1970-01-01 ' . $v);
+                        } elseif (self::$timeFormat !== 'H:i:s') {
+                            $row[$i] = date_create_immutable('1970-01-01 ' . $v)->format(self::$timeFormat);
+                        }
+                        break;
+                }
+            }
+            return $row;
+        } catch (FirebirdException $e) {
+            return self::fail($fn, $e);
+        }
+    }
+
+    /** @return array<int,string> column index => 'b' BLOB, 's' timestamp, 'd' date, 't' time */
+    private static function conversions(Statement $st): array
+    {
+        $out = [];
+        foreach ($st->columns as $i => $c) {
+            switch ($c->type) {
+                case Column::SQL_BLOB:
+                    $out[$i] = 'b';
+                    break;
+                case Column::SQL_TIMESTAMP:
+                    $out[$i] = 's';
+                    break;
+                case Column::SQL_DATE:
+                    $out[$i] = 'd';
+                    break;
+                case Column::SQL_TIME:
+                    $out[$i] = 't';
+                    break;
+            }
+        }
+        return $out;
+    }
+
+    public static function fetchAssoc(string $fn, mixed $result, int $flags): array|false
+    {
+        $row = self::fetchRow($fn, $result, $flags);
+        if ($row === false) {
+            return false;
+        }
+        $result->names ??= array_map(static fn (Column $c): string => $c->alias !== '' ? $c->alias : $c->name, $result->st->columns);
+        return array_combine($result->names, $row);
+    }
+
+    public static function numFields(mixed $result): int
+    {
+        self::reset();
+        if ($result instanceof Query) {
+            return $result->st ? \count($result->st->columns) : 0;
+        }
+        $result = self::result($result);
+        return $result->st ? \count($result->st->columns) : 0;
+    }
+
+    public static function numParams(mixed $query): int
+    {
+        self::reset();
+        if (!$query instanceof Query || $query->st === null) {
+            throw new \TypeError('ibase_num_params(): supplied resource is not a valid Firebird/InterBase query resource');
+        }
+        return \count($query->st->params);
+    }
+
+    /** @return array<int|string,string>|false */
+    public static function fieldInfo(mixed $handle, int $index, bool $params): array|false
+    {
+        self::reset();
+        $st = $handle instanceof Query || $handle instanceof Result ? $handle->st : null;
+        if ($st === null) {
+            throw new \TypeError('supplied resource is not a valid Firebird/InterBase ' . ($params ? 'query' : 'result') . ' resource');
+        }
+        $c = ($params ? $st->params : $st->columns)[$index] ?? null;
+        if ($c === null) {
+            return false;
+        }
+        $type = $c->typeName();
+        if ($type === 'NUMERIC' || $type === 'DECIMAL') {
+            $precision = [Column::SQL_SHORT => 4, Column::SQL_LONG => 9, Column::SQL_INT64 => 18, Column::SQL_INT128 => 38][$c->type] ?? 18;
+            $type = "NUMERIC($precision," . (-$c->scale) . ')';
+        }
+        $info = [$c->name, $c->alias, $c->relation, (string) $c->length, $type];
+        return [
+            0 => $info[0], 'name' => $info[0],
+            1 => $info[1], 'alias' => $info[1],
+            2 => $info[2], 'relation' => $info[2],
+            3 => $info[3], 'length' => $info[3],
+            4 => $info[4], 'type' => $info[4],
+        ];
+    }
+
+    public static function genId(string $generator, int $increment, mixed $link): int|false
+    {
+        self::reset();
+        if (!preg_match('/^[A-Za-z_$][A-Za-z0-9_$]*$|^"(?:[^"]|"")+"$/', $generator)) {
+            return self::fail('ibase_gen_id', new \InvalidArgumentException('Invalid generator name'));
+        }
+        try {
+            $tr = self::trans($link);
+            $st = $tr->link->conn->prepare($tr->handle, "SELECT GEN_ID($generator, $increment) FROM RDB\$DATABASE");
+            try {
+                $st->execute($tr->handle);
+                $row = $st->fetch();
+            } finally {
+                $st->free();
+            }
+            return (int) $row[0];
+        } catch (FirebirdException $e) {
+            return self::fail('ibase_gen_id', $e);
+        }
+    }
+
+    // ------------------------------------------------------------------ BLOBs
+
+    /** @return array{0:Trans,1:mixed} the transaction and the remaining argument */
+    private static function blobArgs(array $args): array
+    {
+        if (\count($args) >= 2) {
+            return [self::trans($args[0]), $args[1]];
+        }
+        return [self::trans(null), $args[0] ?? null];
+    }
+
+    private static function blobId(mixed $id): BlobId
+    {
+        if (!\is_string($id)) {
+            throw new \TypeError('String is not a BLOB ID');
+        }
+        try {
+            return BlobId::fromString($id);
+        } catch (\InvalidArgumentException $e) {
+            throw new \TypeError('String is not a BLOB ID');
+        }
+    }
+
+    public static function blobCreate(mixed $link = null): Blob|false
+    {
+        self::reset();
+        $tr = self::trans($link);
+        try {
+            $handle = $tr->link->conn->createBlob($tr->handle, $id);
+            return new Blob($tr, $handle, $id, true);
+        } catch (FirebirdException $e) {
+            return self::fail('ibase_blob_create', $e);
+        }
+    }
+
+    public static function blobOpen(array $args): Blob|false
+    {
+        self::reset();
+        [$tr, $id] = self::blobArgs($args);
+        $id = self::blobId($id);
+        try {
+            return new Blob($tr, $tr->link->conn->openBlob($tr->handle, $id->id), $id->id, false);
+        } catch (FirebirdException $e) {
+            return self::fail('ibase_blob_open', $e);
+        }
+    }
+
+    private static function blob(mixed $blob, string $fn): Blob
+    {
+        if (!$blob instanceof Blob || $blob->handle === -1) {
+            throw new \TypeError("$fn(): supplied resource is not a valid Firebird/InterBase blob resource");
+        }
+        return $blob;
+    }
+
+    public static function blobAdd(mixed $blob, string $data): void
+    {
+        self::reset();
+        $blob = self::blob($blob, 'ibase_blob_add');
+        if (!$blob->writing) {
+            self::fail('ibase_blob_add', new \RuntimeException('BLOB handle not opened for output'));
+            return;
+        }
+        try {
+            $blob->trans->link->conn->putBlob($blob->handle, $data);
+        } catch (FirebirdException $e) {
+            self::fail('ibase_blob_add', $e);
+        }
+    }
+
+    public static function blobGet(mixed $blob, int $length): string|false
+    {
+        self::reset();
+        $blob = self::blob($blob, 'ibase_blob_get');
+        if ($blob->writing) {
+            return self::fail('ibase_blob_get', new \RuntimeException('BLOB handle not opened for input'));
+        }
+        try {
+            $conn = $blob->trans->link->conn;
+            while (\strlen($blob->buffer) < $length && !$blob->eof) {
+                $blob->buffer .= $conn->getBlob($blob->handle, 65533, $blob->eof);
+            }
+            $out = substr($blob->buffer, 0, $length);
+            $blob->buffer = (string) substr($blob->buffer, \strlen($out));
+            return $out;
+        } catch (FirebirdException $e) {
+            return self::fail('ibase_blob_get', $e);
+        }
+    }
+
+    public static function blobClose(mixed $blob, bool $cancel): string|bool
+    {
+        self::reset();
+        $fn = $cancel ? 'ibase_blob_cancel' : 'ibase_blob_close';
+        $blob = self::blob($blob, $fn);
+        $handle = $blob->handle;
+        $blob->handle = -1;
+        try {
+            if ($cancel) {
+                $blob->trans->link->conn->cancelBlob($handle);
+                return true;
+            }
+            $blob->trans->link->conn->closeBlob($handle);
+            return (string) new BlobId($blob->id);
+        } catch (FirebirdException $e) {
+            return self::fail($fn, $e);
+        }
+    }
+
+    /** @return array<int|string,int|bool>|false */
+    public static function blobInfo(array $args): array|false
+    {
+        self::reset();
+        [$tr, $id] = self::blobArgs($args);
+        $id = self::blobId($id);
+        $info = ['length' => 0, 'segments' => 0, 'maxSegment' => 0, 'stream' => false];
+        $isNull = $id->id === "\0\0\0\0\0\0\0\0";
+        if (!$isNull) {
+            try {
+                $conn = $tr->link->conn;
+                $h = $conn->openBlob($tr->handle, $id->id);
+                $info = $conn->blobInfo($h);
+                $conn->closeBlob($h);
+            } catch (FirebirdException $e) {
+                return self::fail('ibase_blob_info', $e);
+            }
+        }
+        return [
+            0 => $info['length'], 'length' => $info['length'],
+            1 => $info['segments'], 'numseg' => $info['segments'],
+            2 => $info['maxSegment'], 'maxseg' => $info['maxSegment'],
+            3 => $info['stream'], 'stream' => $info['stream'],
+            4 => $isNull, 'isnull' => $isNull,
+        ];
+    }
+
+    public static function blobEcho(array $args): bool
+    {
+        self::reset();
+        [$tr, $id] = self::blobArgs($args);
+        $id = self::blobId($id);
+        try {
+            echo $tr->link->conn->readBlob($tr->handle, $id->id);
+        } catch (FirebirdException $e) {
+            return self::fail('ibase_blob_echo', $e);
+        }
+        return true;
+    }
+
+    public static function blobImport(array $args): string|false
+    {
+        self::reset();
+        [$tr, $file] = self::blobArgs($args);
+        if (!\is_resource($file)) {
+            throw new \TypeError('ibase_blob_import(): the file handle must be a stream');
+        }
+        try {
+            $conn = $tr->link->conn;
+            $handle = $conn->createBlob($tr->handle, $id);
+            while (!feof($file)) {
+                $chunk = fread($file, 1048576);
+                if ($chunk === false || $chunk === '') {
+                    break;
+                }
+                $conn->putBlob($handle, $chunk);
+            }
+            $conn->closeBlob($handle);
+            return (string) new BlobId($id);
+        } catch (FirebirdException $e) {
+            return self::fail('ibase_blob_import', $e);
+        }
+    }
+
+    // ------------------------------------------------------------------ not implemented
+
+    /** @return false */
+    public static function notImplemented(string $fn): bool
+    {
+        self::$errmsg = "$fn() is not implemented by firebird-pure";
+        self::$errcode = -999;
+        trigger_error(self::$errmsg, E_USER_WARNING);
+        return false;
+    }
+}

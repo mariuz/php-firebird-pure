@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<phpunit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:noNamespaceSchemaLocation="vendor/phpunit/phpunit/phpunit.xsd"
+         bootstrap="vendor/autoload.php" colors="true" cacheDirectory=".phpunit.cache"
+         failOnWarning="true" failOnRisky="true" displayDetailsOnSkippedTests="true">
+    <testsuites>
+        <testsuite name="unit">
+            <directory>tests/Unit</directory>
+        </testsuite>
+        <testsuite name="server">
+            <directory>tests/Server</directory>
+        </testsuite>
+    </testsuites>
+    <!-- The server tests need a Firebird server: FB_HOST, FB_PORT, FB_USER, FB_PASSWORD, FB_DIR (a directory
+         on the server where databases may be created). See docker/up.sh. -->
+</phpunit>

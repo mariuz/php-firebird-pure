@@ -1,0 +1,85 @@
+<?php
+
+declare(strict_types=1);
+
+namespace FirebirdPure\Tests\Support;
+
+use FirebirdPure\Connection;
+
+/** The Firebird server the tests run against, from the FB_* environment variables. */
+final class Server
+{
+    private static ?int $major = null;
+
+    public static function host(): string
+    {
+        return getenv('FB_HOST') ?: 'localhost';
+    }
+
+    public static function port(): int
+    {
+        return (int) (getenv('FB_PORT') ?: 3050);
+    }
+
+    public static function user(): string
+    {
+        return getenv('FB_USER') ?: 'SYSDBA';
+    }
+
+    public static function password(): string
+    {
+        return getenv('FB_PASSWORD') ?: 'masterkey';
+    }
+
+    /** @return array<string,mixed> options for FirebirdPure\Connection */
+    public static function options(string $database, array $extra = []): array
+    {
+        return $extra + [
+            'host' => self::host(),
+            'port' => self::port(),
+            'user' => self::user(),
+            'password' => self::password(),
+            'database' => $database,
+            'timeout' => 30,
+        ];
+    }
+
+    /** "host/port:path", as ibase_connect() and the PDO DSN take it */
+    public static function name(string $database): string
+    {
+        return self::host() . '/' . self::port() . ':' . $database;
+    }
+
+    /** Create an empty database on the server and return its path there. */
+    public static function createDatabase(string $prefix = 'test'): string
+    {
+        $path = rtrim(getenv('FB_DIR') ?: '/var/lib/firebird/data', '/') . '/' . $prefix . '_' . bin2hex(random_bytes(5)) . '.fdb';
+        $c = new Connection(self::options($path, ['create' => true]));
+        self::$major ??= self::majorOf($c->serverVersion());
+        $c->close();
+        return $path;
+    }
+
+    public static function dropDatabase(string $path): void
+    {
+        try {
+            (new Connection(self::options($path)))->dropDatabase();
+        } catch (\Throwable $e) {
+            fwrite(STDERR, "could not drop $path: " . $e->getMessage() . "\n");
+        }
+    }
+
+    public static function major(): int
+    {
+        if (self::$major === null) {
+            self::dropDatabase(self::createDatabase('probe'));
+        }
+        return self::$major;
+    }
+
+    /** "LI-V5.0.4.1812 Firebird 5.0" gives 5; snapshots say "LI-T6.0.0..." */
+    public static function majorOf(string $version): int
+    {
+        return preg_match('/-[A-Z](\d+)\./', $version, $m) ? (int) $m[1] : 0;
+    }
+}

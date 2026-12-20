@@ -1,0 +1,104 @@
+<?php
+
+declare(strict_types=1);
+
+namespace FirebirdPure\Tests\Server;
+
+use FirebirdPure\PDO;
+use FirebirdPure\Tests\Support\Server;
+use PHPUnit\Framework\TestCase;
+
+final class PdoTest extends TestCase
+{
+    /** @var string[] */
+    private array $dbs = [];
+
+    protected function tearDown(): void
+    {
+        gc_collect_cycles();
+        foreach ($this->dbs as $db) {
+            Server::dropDatabase($db);
+        }
+    }
+
+    private function dsn(): string
+    {
+        $this->dbs[] = $db = Server::createDatabase('pdo');
+        return 'firebird:dbname=' . Server::name($db) . ';charset=UTF8';
+    }
+
+    /** @return array<string,mixed> */
+    private function scenario(string $class): array
+    {
+        $dsn = $this->dsn();
+        $scenario = require \dirname(__DIR__) . '/scenarios/pdo.php';
+        $out = [];
+        $scenario(static fn (array $o) => new $class($dsn, Server::user(), Server::password(), $o), Server::major(), $out);
+        return $out;
+    }
+
+    public function testBasics(): void
+    {
+        $db = new PDO($this->dsn(), Server::user(), Server::password(), [\PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION]);
+        self::assertInstanceOf(\PDO::class, $db);
+        self::assertSame('firebird', $db->getAttribute(\PDO::ATTR_DRIVER_NAME));
+        $db->exec('create table t (id integer primary key, s varchar(20), n numeric(9,2), b blob sub_type text)');
+        $ins = $db->prepare('insert into t values (:id, :s, :n, :b)');
+        self::assertTrue($ins->execute(['id' => 1, 's' => 'é☃', 'n' => '12.50', 'b' => 'blob text']));
+        $ins->bindValue(':id', 2, \PDO::PARAM_INT);
+        $ins->bindValue(':s', null, \PDO::PARAM_NULL);
+        $ins->bindValue(':n', '-0.05');
+        $ins->bindValue(':b', str_repeat('x', 200000), \PDO::PARAM_LOB);
+        self::assertTrue($ins->execute());
+        self::assertSame(1, $ins->rowCount());
+
+        $rows = $db->query('select id, s, n, char_length(b) as len from t order by id')->fetchAll(\PDO::FETCH_ASSOC);
+        self::assertSame([
+            ['ID' => 1, 'S' => 'é☃', 'N' => '12.50', 'LEN' => 9],
+            ['ID' => 2, 'S' => null, 'N' => '-0.05', 'LEN' => 200000],
+        ], $rows);
+        self::assertSame('blob text', $db->query('select b from t where id = 1')->fetchColumn());
+
+        self::assertTrue($db->beginTransaction());
+        self::assertTrue($db->inTransaction());
+        self::assertSame(2, $db->exec('delete from t'));
+        self::assertTrue($db->rollBack());
+        self::assertFalse($db->inTransaction());
+        self::assertSame(2, (int) $db->query('select count(*) from t')->fetchColumn());
+
+        try {
+            $db->exec('insert into t (id) values (1)');
+            self::fail('no exception');
+        } catch (\PDOException $e) {
+            self::assertSame('23000', $e->getCode());
+            self::assertSame(-803, $e->errorInfo[1]);
+        }
+        $ins = null;
+        $db = null;
+    }
+
+    public function testScenarioRuns(): void
+    {
+        $out = $this->scenario(PDO::class);
+        self::assertGreaterThan(90, \count($out));
+        self::assertSame('firebird', $out['driver']);
+    }
+
+    /** The same scenario through pdo_firebird and through this library must give the same results. */
+    public function testSameResultsAsPdoFirebird(): void
+    {
+        if (!\extension_loaded('pdo_firebird')) {
+            self::markTestSkipped('pdo_firebird is not loaded, nothing to compare with');
+        }
+        $ext = $this->scenario(\PDO::class);
+        $pure = $this->scenario(PDO::class);
+        self::assertSame(array_keys($ext), array_keys($pure));
+        $different = [];
+        foreach ($ext as $label => $value) {
+            if (serialize($value) !== serialize($pure[$label])) {
+                $different[$label] = ['pdo_firebird' => $value, 'firebird-pure' => $pure[$label]];
+            }
+        }
+        self::assertSame([], $different, (string) json_encode($different, JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR | JSON_PRETTY_PRINT));
+    }
+}

@@ -576,6 +576,10 @@ final class Connection
                     $s = $ch->readBuffer();
                     $nArg++;
                     if ($current !== null) {
+                        if ($s !== '' && $s[0] === '"' && substr($s, -1) === '"') {
+                            // Firebird 6 sends names already quoted; the texts quote them for older servers
+                            $current = str_replace('"@' . $nArg . '"', $s, $current);
+                        }
                         $current = str_replace('@' . $nArg, $s, $current);
                     }
                     break;
