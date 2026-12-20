@@ -90,6 +90,10 @@ final class PdoTest extends TestCase
         if (!\extension_loaded('pdo_firebird')) {
             self::markTestSkipped('pdo_firebird is not loaded, nothing to compare with');
         }
+        if (PHP_VERSION_ID < 80400) {
+            // pdo_firebird was reworked in PHP 8.4 (transactions, Firebird 4 types); the scenario follows the new behaviour
+            self::markTestSkipped('The comparison is written for pdo_firebird of PHP 8.4 and later');
+        }
         $ext = $this->scenario(\PDO::class);
         $pure = $this->scenario(PDO::class);
         self::assertSame(array_keys($ext), array_keys($pure));
