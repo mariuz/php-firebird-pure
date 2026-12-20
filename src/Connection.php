@@ -11,7 +11,7 @@ use FirebirdPure\Wire\Srp;
 
 /**
  * One attachment to a Firebird database, speaking the Firebird wire protocol
- * (versions 13 to 19, that is Firebird 3.0 and newer) over TCP.
+ * (versions 13 to 20, that is Firebird 3.0 and newer) over TCP.
  *
  * This is the low-level API the PDO-style and ibase-style wrappers are built on.
  * Transactions are plain integer handles.
@@ -141,7 +141,7 @@ final class Connection
      *  - wireCompression: true to ask for zlib compression (default false; needs ext-zlib). See $compressed
      *  - inlineBlobSize: largest BLOB the server may send along with a row (default and maximum 65535 bytes,
      *    0 to switch it off); needs protocol 19
-     *  - maxProtocol: highest protocol version to offer, 13 to 19 (default)
+     *  - maxProtocol: highest protocol version to offer, 13 to 20 (default)
      *  - authPlugin: "Srp256" (default) or "Srp"
      *  - timeout: seconds for connecting and for every read (default: none)
      *  - create: true to create the database instead of attaching; pageSize (default 8192)
@@ -175,9 +175,9 @@ final class Connection
         }
 
         $this->inlineBlobSize = max(0, min(65535, (int) ($options['inlineBlobSize'] ?? 65535)));
-        $maxProtocol = (int) ($options['maxProtocol'] ?? 19);
-        if ($maxProtocol < 13 || $maxProtocol > 19) {
-            throw new \InvalidArgumentException('maxProtocol must be between 13 and 19');
+        $maxProtocol = (int) ($options['maxProtocol'] ?? 20);
+        if ($maxProtocol < 13 || $maxProtocol > 20) {
+            throw new \InvalidArgumentException('maxProtocol must be between 13 and 20');
         }
         $compress = !empty($options['wireCompression']);
         if ($compress && !\function_exists('inflate_init')) {
@@ -840,10 +840,106 @@ final class Connection
 
     // ------------------------------------------------------------------ statements
 
-    /** Prepare a statement in a transaction. */
-    public function prepare(int $tr, string $sql): Statement
+    /**
+     * Prepare a statement in a transaction.
+     *
+     * @param int $flags 0, or Statement::PREPARE_REQUIRE_SEMICOLON (needs protocol 20, Firebird 6)
+     */
+    public function prepare(int $tr, string $sql, int $flags = 0): Statement
     {
-        return new Statement($this, $tr, $sql);
+        return new Statement($this, $tr, $sql, $flags);
+    }
+
+    /**
+     * Run an SQL script in a transaction, the way isql does with SET AUTOTERM ON: no SET TERM is
+     * needed around PSQL bodies. At each semicolon outside strings and comments the text so far is
+     * prepared with Statement::PREPARE_REQUIRE_SEMICOLON; when the server answers "Unexpected end of
+     * command" the statement goes on, otherwise it is executed (result sets are not read). Text after
+     * the last semicolon is run as a statement of its own. Each statement runs before the next one is
+     * looked at, so a statement may use what the ones before it created.
+     *
+     * isql commands (SET TERM, SHOW, INPUT and so on) are not understood. Transaction statements
+     * (COMMIT, ROLLBACK, SET TRANSACTION) act on the server and leave $tr unusable; leave them out
+     * and commit $tr yourself.
+     *
+     * Needs protocol 20 (Firebird 6 or later).
+     *
+     * @return list<string> the statements that were run, each with its semicolon
+     */
+    public function executeScript(int $tr, string $script): array
+    {
+        if ($this->protocol < 20) {
+            throw new FirebirdException('Scripts without SET TERM need Firebird 6 or later', [335544378], -901, '0A000');
+        }
+        $done = [];
+        $start = 0;
+        $n = \strlen($script);
+        foreach (self::semicolons($script) as $end) {
+            $text = substr($script, $start, $end + 1 - $start);
+            if (self::onlyComments(substr($text, 0, -1))) {
+                $start = $end + 1;
+                continue;
+            }
+            try {
+                $st = new Statement($this, $tr, $text, Statement::PREPARE_REQUIRE_SEMICOLON);
+            } catch (FirebirdException $e) {
+                if (\in_array(335544851, $e->gdsCodes, true)) {
+                    continue; // the semicolon is inside the statement
+                }
+                throw $e;
+            }
+            try {
+                $st->execute($tr);
+            } finally {
+                $st->free();
+            }
+            $done[] = $text;
+            $start = $end + 1;
+        }
+        $text = substr($script, $start);
+        if ($start < $n && !self::onlyComments($text)) {
+            $this->executeImmediate($tr, $text);
+            $done[] = $text;
+        }
+        return $done;
+    }
+
+    /**
+     * Offsets of the semicolons outside 'strings', "identifiers", Q'{strings}' and comments.
+     *
+     * @return \Generator<int>
+     */
+    private static function semicolons(string $s): \Generator
+    {
+        $n = \strlen($s);
+        for ($i = 0; $i < $n; $i++) {
+            $c = $s[$i];
+            if ($c === ';') {
+                yield $i;
+            } elseif ($c === '-' && ($s[$i + 1] ?? '') === '-') {
+                $j = strpos($s, "\n", $i);
+                $i = $j === false ? $n : $j;
+            } elseif ($c === '/' && ($s[$i + 1] ?? '') === '*') {
+                $j = strpos($s, '*/', $i + 2);
+                $i = $j === false ? $n : $j + 1;
+            } elseif (($c === 'q' || $c === 'Q') && ($s[$i + 1] ?? '') === "'" && $i + 2 < $n
+                && ($i === 0 || !preg_match('/[A-Za-z0-9_$]/', $s[$i - 1]))) {
+                $open = $s[$i + 2];
+                $close = ['(' => ')', '[' => ']', '{' => '}', '<' => '>'][$open] ?? $open;
+                $j = strpos($s, $close . "'", $i + 3);
+                $i = $j === false ? $n : $j + 1;
+            } elseif ($c === "'" || $c === '"') {
+                // a doubled quote ends the string and starts it again, which comes to the same
+                $j = strpos($s, $c, $i + 1);
+                $i = $j === false ? $n : $j;
+            }
+        }
+    }
+
+    /** Whether the text holds nothing but white space and comments. */
+    private static function onlyComments(string $s): bool
+    {
+        return trim((string) preg_replace('~--[^\n]*|/\*.*?(\*/|$)~s', '', $s)) === '';
     }
 
     /** Prepare and execute a statement that returns no rows; the statement is freed. */

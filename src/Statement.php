@@ -24,6 +24,15 @@ final class Statement
     private const OP_INFO_SQL = 70;
     private const OP_EXECUTE2 = 76;
     private const OP_SQL_RESPONSE = 78;
+
+    /**
+     * Prepare flag (protocol 20, Firebird 6): the server parses a trailing semicolon as the end of the
+     * statement instead of dropping it, so text cut short at a semicolon inside a statement (a PSQL body)
+     * fails with GDS code 335544851 ("Unexpected end of command"). isql's SET AUTOTERM uses it to find
+     * where a statement ends; see Connection::executeScript().
+     */
+    public const PREPARE_REQUIRE_SEMICOLON = 0x80;
+
     private const OP_FETCH_SCROLL = 112;
     private const OP_INFO_CURSOR = 113;
 
@@ -112,12 +121,21 @@ final class Statement
     /** @var array<int,string> */
     private array $dateCache = [];
 
-    /** @internal use Connection::prepare() */
-    public function __construct(Connection $conn, int $tr, string $sql)
+    /**
+     * @internal use Connection::prepare()
+     * @param int $flags prepare flags (PREPARE_REQUIRE_SEMICOLON); need protocol 20 (Firebird 6)
+     */
+    public function __construct(Connection $conn, int $tr, string $sql, int $flags = 0)
     {
         $this->conn = $conn;
         $this->sql = $sql;
         $this->tr = $tr;
+        if ($flags !== 0 && $conn->protocol < 20) {
+            throw new FirebirdException('Prepare flags over the network need Firebird 6 or later', [335544378], -901, '0A000');
+        }
+        if ($flags & ~self::PREPARE_REQUIRE_SEMICOLON) {
+            throw new \InvalidArgumentException('Unknown prepare flags');
+        }
         $ch = $conn->ch;
         $n = \strlen($sql);
         $items = "\x15" . "\x04" . self::DESCRIBE . "\x05" . self::DESCRIBE;
@@ -125,7 +143,9 @@ final class Statement
         $ch->write(pack('N2', self::OP_ALLOCATE_STATEMENT, $conn->dbHandle())
             . pack('N5', self::OP_PREPARE_STATEMENT, $tr, 0xFFFF, 3, $n) . $sql . str_repeat("\0", (4 - $n) & 3)
             . pack('N', \strlen($items)) . $items . str_repeat("\0", (4 - \strlen($items)) & 3)
-            . pack('N', 65535));
+            . pack('N', 65535)
+            // protocol 20: prepare flags, an XDR short (four bytes)
+            . ($conn->protocol >= 20 ? pack('N', $flags) : ''));
         try {
             [$this->handle] = $conn->response();
         } catch (FirebirdException $e) {

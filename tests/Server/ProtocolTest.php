@@ -12,7 +12,7 @@ use FirebirdPure\Tests\Support\Server;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
-/** Protocol versions 13 to 19, wire compression, inline BLOBs, scrollable cursors. */
+/** Protocol versions 13 to 20, wire compression, inline BLOBs, scrollable cursors, prepare flags. */
 final class ProtocolTest extends TestCase
 {
     private static string $db;
@@ -76,7 +76,7 @@ final class ProtocolTest extends TestCase
     public static function versions(): array
     {
         $out = [];
-        foreach (range(13, 19) as $v) {
+        foreach (range(13, 20) as $v) {
             $out["protocol $v"] = [$v, false];
             $out["protocol $v, compressed"] = [$v, true];
         }
@@ -117,6 +117,137 @@ final class ProtocolTest extends TestCase
         }
         $c->rollback($tr);
         self::assertTrue($c->ping());
+        $c->close();
+    }
+
+    /** Protocol 20: PREPARE_REQUIRE_SEMICOLON, as the server sees it. */
+    public function testRequireSemicolon(): void
+    {
+        $c = new Connection(Server::options(self::$db));
+        $tr = $c->startTransaction();
+        if (self::$best < 20) {
+            foreach ([fn () => $c->prepare($tr, 'select 1 from rdb$database;', \FirebirdPure\Statement::PREPARE_REQUIRE_SEMICOLON),
+                      fn () => $c->executeScript($tr, 'select 1 from rdb$database;')] as $f) {
+                try {
+                    $f();
+                    self::fail('no exception');
+                } catch (FirebirdException $e) {
+                    self::assertSame('0A000', $e->sqlState);
+                }
+            }
+            self::assertTrue($c->ping());
+            $c->close();
+            self::markTestSkipped('Needs protocol 20 (Firebird 6); checked that it is refused');
+        }
+        $flag = \FirebirdPure\Statement::PREPARE_REQUIRE_SEMICOLON;
+        $st = $c->prepare($tr, "select 1 from rdb\$database;\n", $flag);
+        $st->execute($tr);
+        self::assertSame([1], $st->fetch());
+        $st->free();
+        // without the flag a trailing semicolon is dropped before parsing
+        $c->prepare($tr, 'select 1 from rdb$database;')->free();
+        // text cut short at a semicolon inside a statement: "Unexpected end of command"
+        $cut = [
+            'execute block returns (i integer) as begin i = 1;' => true,
+            "select 'a;" => true, // an open string goes on too
+            'select * from nosuchtable;' => false,
+        ];
+        foreach ($cut as $sql => $endOfCommand) {
+            try {
+                $c->prepare($tr, $sql, $flag);
+                self::fail("no exception for $sql");
+            } catch (FirebirdException $e) {
+                self::assertSame($endOfCommand, \in_array(335544851, $e->gdsCodes, true), $sql . ': ' . $e->getMessage());
+            }
+        }
+        try {
+            $c->prepare($tr, 'select 1 from rdb$database;', 0x40);
+            self::fail('no exception');
+        } catch (\InvalidArgumentException $e) {
+        }
+        self::assertTrue($c->ping());
+        $c->rollback($tr);
+
+        // the same through every protocol 20 connection option
+        foreach ([['wireCompression' => true], ['authPlugin' => 'Srp'], ['inlineBlobSize' => 0]] as $o) {
+            $c2 = new Connection(Server::options(self::$db, $o));
+            self::assertSame(20, $c2->protocol);
+            $tr = $c2->startTransaction();
+            $st = $c2->prepare($tr, 'select t from b where id = 1;', $flag);
+            $st->execute($tr);
+            self::assertSame(['text ☃'], $st->fetch());
+            $c2->rollback($tr);
+            $c2->close();
+        }
+        $c->close();
+    }
+
+    /** Connection::executeScript() splits like isql's SET AUTOTERM: PSQL bodies need no SET TERM. */
+    public function testScript(): void
+    {
+        if (self::$best < 20) {
+            self::markTestSkipped('Needs protocol 20 (Firebird 6)');
+        }
+        $c = new Connection(Server::options(self::$db));
+        $tr = $c->startTransaction();
+        $script = <<<'SQL'
+            -- a comment; with a semicolon
+            create table s (i integer, t varchar(60));
+            /* block comment; with
+               a semicolon */
+            create procedure sp (a integer) returns (b integer)
+            as
+            begin
+              b = a * 2;  -- inside the body;
+              suspend;
+            end;
+            insert into s values (1, 'semi;colon');
+            insert into s values (2, q'{q;string}');
+            insert into s values (3, 'it''s; quoted');
+            insert into s select b, 'from sp' from sp(21);
+            execute block as
+              declare x integer = 10;
+            begin
+              while (x < 12) do
+              begin
+                insert into s values (:x, 'block;');
+                x = x + 1;
+              end
+            end
+            ;
+            ;
+            create trigger st for s before insert as begin new.t = upper(new.t); end;
+            insert into s values (5, 'trigger; ran')
+            SQL;
+        $done = $c->executeScript($tr, $script);
+        self::assertCount(9, $done);
+        self::assertStringStartsWith('create procedure sp', ltrim(preg_replace('~^(\s*(--[^\n]*|/\*.*?\*/))*~s', '', $done[1])));
+        self::assertStringEndsWith('end;', $done[1]);
+        $c->commit($tr);
+        $tr = $c->startTransaction();
+        $st = $c->prepare($tr, 'select i, t from s order by i');
+        $st->execute($tr);
+        self::assertSame([
+            [1, 'semi;colon'], [2, 'q;string'], [3, "it's; quoted"], [5, 'TRIGGER; RAN'],
+            [10, 'block;'], [11, 'block;'], [42, 'from sp'],
+        ], $st->fetchAll());
+        $st->free();
+        // an error stops the script after the statements before it ran
+        try {
+            $c->executeScript($tr, "insert into s values (100, 'x'); insert into nosuchtable values (1); insert into s values (101, 'y');");
+            self::fail('no exception');
+        } catch (FirebirdException $e) {
+            self::assertSame(-204, $e->sqlCode);
+        }
+        $st = $c->prepare($tr, 'select count(*) from s where i >= 100');
+        $st->execute($tr);
+        self::assertSame([1], $st->fetch());
+        $st->free();
+        self::assertSame([], $c->executeScript($tr, " -- nothing\n /* at all */ ; "));
+        $c->rollback($tr);
+        $tr = $c->startTransaction();
+        $c->executeScript($tr, 'drop trigger st; drop procedure sp; drop table s;');
+        $c->commit($tr);
         $c->close();
     }
 

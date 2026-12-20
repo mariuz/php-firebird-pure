@@ -184,15 +184,37 @@ $st->fetchRelative(-3);
 $st->recordCount();
 ```
 
-The protocol version is the highest one both sides know; `maxProtocol` (13 to 19) limits it.
+**Scripts without SET TERM** (protocol 20, Firebird 6 and later). `executeScript()` splits a script the way isql does with
+`SET AUTOTERM ON`: at each semicolon outside strings and comments it asks the server whether the statement is complete, so
+PSQL bodies need no `SET TERM`. Each statement runs before the next one is looked at; result sets are not read.
+
+```php
+$c->executeScript($tr, <<<'SQL'
+    create table t (i integer);
+    create procedure double_it (a integer) returns (b integer) as
+    begin
+      b = a * 2;
+      suspend;
+    end;
+    insert into t select b from double_it(21);
+    SQL);
+$c->commit($tr);
+```
+
+isql commands (`SET TERM`, `SHOW`, `INPUT`, ...) are not understood, and `COMMIT` or `ROLLBACK` in the script would end `$tr`
+on the server; commit it yourself. Under it is the prepare flag that protocol 20 adds:
+`$c->prepare($tr, $sql, Statement::PREPARE_REQUIRE_SEMICOLON)` keeps a trailing semicolon as the end of the statement, and
+text cut short inside a statement fails with GDS code 335544851 ("Unexpected end of command").
+
+The protocol version is the highest one both sides know; `maxProtocol` (13 to 20) limits it.
 
 ## What is implemented in the protocol
 
-- Protocol versions 13 to 19 (Firebird 3.0 uses 15, 4.0 uses 17; 5.0.4 and the 6.0 snapshot use 19 with this driver).
+- Protocol versions 13 to 20 (Firebird 3.0 uses 15, 4.0 uses 17, 5.0.4 uses 19, the 6.0 snapshot uses 20).
 - Authentication: Srp256 and Srp, including the server asking for the other of the two.
 - Wire encryption: ChaCha64, ChaCha (through OpenSSL) and Arc4.
 - Wire compression (zlib), alone and together with each encryption.
-- Scrollable cursors (protocol 18) and BLOBs sent along with the rows (protocol 19).
+- Scrollable cursors (protocol 18), BLOBs sent along with the rows (protocol 19), prepare flags (protocol 20).
 - Attach, create and drop a database; ping; database information.
 - Transactions with any transaction parameter block; commit and rollback, also retaining.
 - Prepare, execute, fetch in batches, row counts, `RETURNING`, procedures. Requests are sent together where the
@@ -205,7 +227,6 @@ The protocol version is the highest one both sides know; `maxProtocol` (13 to 19
 ## What is not implemented
 
 - Firebird 2.5 and older (protocol below 13), Legacy_Auth, Win_Sspi and other authentication plugins.
-- Protocol 20 (Firebird 6).
 - Events, the services API (backup, restore, users, statistics), cancelling a running statement.
 - `ARRAY` columns. The batch API of Firebird 4. Statement timeouts.
 - Transactions over several databases (two-phase commit).
@@ -236,6 +257,18 @@ FB_HOST=fbpure-fb5 docker/php.sh vendor/bin/phpunit
 The image has PHP with `pdo_firebird` and php-firebird 6.1.1, so the comparison tests run too. Without the
 extensions those tests are skipped and the rest still runs. Against another server set `FB_HOST`, `FB_PORT`,
 `FB_USER`, `FB_PASSWORD` and `FB_DIR` (a directory on the server where databases may be created).
+
+Result on 21 December 2026, after protocol 20 was added: the 73 tests pass with PHP 8.6.1 against Firebird 3.0.14, 4.0.7,
+5.0.4 and 6.0.0.2610 (snapshot), and with PHP 8.1.34 and 8.3.38 against Firebird 6. The wider matrix below is from
+20 December, with the 69 tests of that day (before protocol 20).
+
+Firebird 6 snapshot 6.0.0.2610 has a server bug that these tests can run into: the server reuses its request blocks without
+clearing the new prepare flags, and connections with protocol 19 or lower never send them. So after any client has prepared
+with `PREPARE_REQUIRE_SEMICOLON` (isql's `SET AUTOTERM`, or these tests), a prepare from an older client may get that flag. In
+a test here, 1,000 of 1,000 prepares of `execute procedure p` over protocol 19 then failed with "Unexpected end of command".
+This driver's protocol 20 connections always send the flags and are not affected; with `maxProtocol` below 20 they are. The
+tests here were run on a freshly started Firebird 6 server, one suite at a time. The same server also reports nonsense line
+and column numbers when a string is left open with that flag.
 
 Result on 20 December 2026: the 69 tests pass with PHP 8.1.34, 8.2.37, 8.3.38, 8.4.29, 8.5.14 and 8.6.1, each against
 Firebird 3.0.14, 4.0.7, 5.0.4 and 6.0.0.2610 (snapshot), all with `WireCrypt = Required`. With PHP 8.6.1 they also pass
@@ -275,6 +308,8 @@ How to read it:
 - **The machine was busy with other work during these runs** (1-minute load average between 2.6 and 18.2 on 8 cores),
   more than during the earlier run. Single results such as 64 ms for a `pdo_firebird` connect are outliers of that kind;
   the fastest and slowest runs are in RESULTS.md. Differences below a factor of about 1.5 between drivers are not meaningful here.
+- The Firebird 6 runs in RESULTS.md are from 20 December, when this driver spoke protocol 19 at most; it now uses 20 there,
+  which adds four bytes to each prepare request. They were not run again.
 - Against Firebird 4, 5 and 6 the pure driver is in the same range as the two C extensions for most tests. It is about
   twice as slow on the Firebird 4 types (128-bit numbers and time zones are decoded in PHP).
 - **Small BLOBs:** with protocol 19 the server sends them along with the rows. Fetching 2,000 rows with a small BLOB each
