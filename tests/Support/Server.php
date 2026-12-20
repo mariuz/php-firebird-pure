@@ -60,12 +60,25 @@ final class Server
         return $path;
     }
 
+    /**
+     * Firebird 4 and 5 sometimes answer "database is in use" although only their own garbage collector and
+     * cache writer are still attached, so a failed drop is tried again.
+     */
     public static function dropDatabase(string $path): void
     {
-        try {
-            (new Connection(self::options($path)))->dropDatabase();
-        } catch (\Throwable $e) {
-            fwrite(STDERR, "could not drop $path: " . $e->getMessage() . "\n");
+        for ($try = 1; ; $try++) {
+            try {
+                (new Connection(self::options($path)))->dropDatabase();
+                return;
+            } catch (\Throwable $e) {
+                if ($e instanceof \FirebirdPure\FirebirdException && $e->sqlState === '08001') {
+                    return; // the test dropped it itself
+                }
+                if ($try === 4) {
+                    fwrite(STDERR, "could not drop $path: " . $e->getMessage() . "\n");
+                    return;
+                }
+            }
         }
     }
 

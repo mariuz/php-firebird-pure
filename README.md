@@ -19,7 +19,7 @@ before relying on it.
 
 ## Requirements
 
-- PHP 8.1 or later, 64-bit. Tested with PHP 8.2 and 8.6 on Linux.
+- PHP 8.1 or later, 64-bit. Tested with PHP 8.1 to 8.6 on Linux.
 - `ext-gmp` or `ext-bcmath` for the SRP login (gmp is much faster).
 - `ext-openssl` with the `chacha20` cipher for ChaCha wire encryption. Without it only Arc4
   (implemented in PHP) or no encryption is possible.
@@ -54,8 +54,8 @@ offers no way to register a PDO driver from PHP code. You have to name `Firebird
 The object is a `\PDO`, and its statements are `\PDOStatement`s, so they can be passed to
 code that asks for those types.
 
-The same scenario of 97 checks ([tests/scenarios/pdo.php](tests/scenarios/pdo.php)) is run
-through `pdo_firebird` of PHP 8.6.1 and through this class, and the results must be equal,
+The same scenario of 111 checks (110 on Firebird 3; [tests/scenarios/pdo.php](tests/scenarios/pdo.php)) is run
+through `pdo_firebird` (PHP 8.4, 8.5 and 8.6) and through this class, and the results must be equal,
 value for value and type for type. That covers:
 
 - the DSN (`dbname` as `host:path`, `host/port:path` or `inet://host:port/path`, `charset`, `role`);
@@ -69,13 +69,14 @@ value for value and type for type. That covers:
 - the three isolation levels of `Pdo\Firebird` (`TRANSACTION_ISOLATION_LEVEL` with `READ_COMMITTED`,
   `REPEATABLE_READ`, `SERIALIZABLE`) and `WRITABLE_TRANSACTION`;
 - `ATTR_DATE_FORMAT`, `ATTR_TIME_FORMAT`, `ATTR_TIMESTAMP_FORMAT`, `ATTR_CASE`, `ATTR_ORACLE_NULLS`,
-  `ATTR_STRINGIFY_FETCHES`, `ATTR_DEFAULT_FETCH_MODE`, `ATTR_FETCH_TABLE_NAMES`, `ATTR_STATEMENT_CLASS`;
+  `ATTR_STRINGIFY_FETCHES`, `ATTR_DEFAULT_FETCH_MODE`, `ATTR_FETCH_TABLE_NAMES`;
 - error modes, `errorCode`, `errorInfo` (SQLSTATE, Firebird SQLCODE, message) and exception codes;
 - `INSERT ... RETURNING`, `EXECUTE PROCEDURE`, `EXECUTE BLOCK`, selectable procedures;
 - on Firebird 4 and later: `INT128`, `NUMERIC(38)`, `DECFLOAT`, `TIMESTAMP WITH TIME ZONE`, `TIME WITH TIME ZONE`.
 
 ### Differences from pdo_firebird
 
+- `ATTR_STATEMENT_CLASS` is implemented but has no test.
 - Not implemented: `PDO::FETCH_LAZY`, scrollable cursors, persistent connections (`ATTR_PERSISTENT` is ignored),
   `Pdo\Firebird::getApiVersion()`. `lastInsertId()` fails with `IM001`, as it does in `pdo_firebird`.
 - With `ATTR_AUTOCOMMIT` switched off, this class starts a transaction when the first statement needs one.
@@ -87,8 +88,8 @@ value for value and type for type. That covers:
   Firebird 6). A server with newer or translated messages does not change them.
 - Extra connection options, given by name in the options array: `wireCrypt`, `cryptPlugin`, `authPlugin`,
   `timeout`, `timeZone`. `$db->getConnection()` returns the low-level connection.
-- Only `pdo_firebird` of PHP 8.6.1 was compared. The `pdo_firebird` of PHP 8.2 behaves differently in places
-  (transactions, Firebird 4 types); this class follows the newer one.
+- The `pdo_firebird` of PHP 8.3 and older was not compared: it behaves differently in places, transactions for
+  example. This class follows the newer one on every PHP version.
 
 ## ibase-style API
 
@@ -104,7 +105,7 @@ ibase_close($db);
 
 If the `interbase` extension is loaded, nothing is defined and the extension's functions are used.
 
-The same scenario of 97 checks ([tests/scenarios/ibase.php](tests/scenarios/ibase.php)) is run
+The same scenario of about 100 checks ([tests/scenarios/ibase.php](tests/scenarios/ibase.php)) is run
 with php-firebird 6.1.1 and with these functions, and the results must be equal, except for the two
 differences listed below. Implemented and compared:
 
@@ -129,7 +130,7 @@ differences listed below. Implemented and compared:
   functions (`ibase_service_attach`, `ibase_service_detach`, `ibase_backup`, `ibase_restore`, `ibase_maintain_db`,
   `ibase_db_info`, `ibase_server_info`), user management (`ibase_add_user`, `ibase_modify_user`, `ibase_delete_user`)
   and events (`ibase_wait_event`, `ibase_set_event_handler`, `ibase_free_event_handler`).
-- Not implemented: transactions over more than one database, `IBASE_LOCK_TIMEOUT`, array columns (`IBASE_FETCH_ARRAYS`),
+- Not implemented: `ibase_query(IBASE_CREATE, 'CREATE DATABASE ...')`, transactions over more than one database, `IBASE_LOCK_TIMEOUT`, array columns (`IBASE_FETCH_ARRAYS`),
   the `ibase.*` php.ini settings other than the defaults for user, password, charset and database. The date formats are
   the static properties `FirebirdPure\Ibase\Runtime::$dateFormat`, `$timeFormat`, `$timestampFormat` (PHP `date()` patterns).
 - `ibase_get_client_version()` and its two companions return the version of this library, since there is no client library.
@@ -149,9 +150,14 @@ $c->close();
 ```
 
 Connection options: `host`, `port`, `database`, `user`, `password`, `role`, `charset` (default `UTF8`),
-`wireCrypt` (default `true`), `cryptPlugin` (`ChaCha64`, `ChaCha`, `Arc4`), `authPlugin` (`Srp256`, `Srp`),
+`wireCrypt` (see below), `cryptPlugin` (`ChaCha64`, `ChaCha`, `Arc4`), `authPlugin` (`Srp256`, `Srp`),
 `timeout`, `timeZone`, `create`, `pageSize`, `nativeTypes`. Errors are `FirebirdPure\FirebirdException`s with
 `sqlState`, `sqlCode` and `gdsCodes`.
+
+**Encryption.** By default the session is encrypted when the server offers it, and is **in clear when the server has
+`WireCrypt = Disabled`**, without an error. Use `'wireCrypt' => 'required'` to refuse such a server; naming a
+`cryptPlugin` does the same. `'wireCrypt' => false` switches encryption off. `$connection->cryptPlugin` tells what is in use
+(`null`: nothing). `ibase_connect()` takes these options from `FirebirdPure\Ibase\Runtime::$connectionOptions`.
 
 ## What is implemented in the protocol
 
@@ -180,11 +186,9 @@ Connection options: `host`, `port`, `database`, `user`, `password`, `role`, `cha
 
 ## What was not tested
 
-- PHP 8.1, 8.3, 8.4 and 8.5. The tests ran on PHP 8.2.37 and 8.6.1.
 - PHP on Windows or macOS as the client. Development was on Windows, but PHP always ran in Linux containers.
-- Servers that allow unencrypted connections. All four test servers had `WireCrypt = Required`, so
-  `wireCrypt => false` was only seen being refused.
-- Connection character sets other than `UTF8` and `NONE`.
+- Connection character sets other than `UTF8`, `NONE`, `WIN1250`, `WIN1251`, `WIN1252` and `ISO8859_1`; no multi-byte
+  set except UTF8.
 - IPv6. Slow or unreliable networks. Connections kept open for hours. Many connections at once.
 - Frameworks and libraries built on PDO (Doctrine DBAL, Laravel, ...). No claim is made that they work.
 - Real applications written for php-firebird.
@@ -194,7 +198,7 @@ Connection options: `host`, `port`, `database`, `user`, `password`, `role`, `cha
 The tests need a Firebird server. With Docker:
 
 ```sh
-docker/up.sh                 # Firebird 3, 4, 5 and a 6 snapshot on a Docker network
+docker/up.sh 3 4 5 6         # Firebird 3, 4, 5 and a 6 snapshot on a Docker network
 docker build -t fbpure-php:8.6 docker
 docker/php.sh composer install
 FB_HOST=fbpure-fb5 docker/php.sh vendor/bin/phpunit
@@ -204,8 +208,10 @@ The image has PHP with `pdo_firebird` and php-firebird 6.1.1, so the comparison 
 extensions those tests are skipped and the rest still runs. Against another server set `FB_HOST`, `FB_PORT`,
 `FB_USER`, `FB_PASSWORD` and `FB_DIR` (a directory on the server where databases may be created).
 
-Result on 20 December 2026: 42 tests pass against Firebird 3.0.14, 4.0.7, 5.0.4 and 6.0.0.2610 (snapshot)
-with PHP 8.6.1, and with PHP 8.2.37 (there the comparison with `pdo_firebird` is skipped, see above).
+Result on 20 December 2026: the 50 tests pass with PHP 8.1.34, 8.2.37, 8.3.38, 8.4.29, 8.5.14 and 8.6.1, each against
+Firebird 3.0.14, 4.0.7, 5.0.4 and 6.0.0.2610 (snapshot), all with `WireCrypt = Required`. With PHP 8.6.1 they also pass
+against Firebird 5.0.4 with `WireCrypt = Enabled` and `Disabled`, and Firebird 3.0.14 with `Disabled`. Skipped where they
+do not apply: ChaCha and the Firebird 4 types on Firebird 3, and the comparison with `pdo_firebird` before PHP 8.4.
 
 ## Benchmark
 

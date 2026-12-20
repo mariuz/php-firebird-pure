@@ -285,6 +285,72 @@ return static function (callable $connect, int $serverMajor, array &$out = []): 
     $st = $db->query('execute block returns (x integer) as declare i integer = 0; begin while (i < 3) do begin x = :i; i = i + 1; suspend; end end');
     $out['execute block'] = $rows($st);
 
+    // the less common fetch modes and statement methods
+    $db->exec('create table m (id integer, name varchar(10), grp varchar(5))');
+    foreach ([[1, 'one', 'a'], [2, 'two', 'b'], [3, null, 'a']] as $r) {
+        $db->prepare('insert into m values (?, ?, ?)')->execute($r);
+    }
+    $sql = 'select id, name, grp from m order by id';
+    $dump = static fn ($o) => is_object($o) ? [preg_replace('/@anonymous.*/s', '@anonymous', get_class($o)), get_object_vars($o)] : $o;
+    $try('fetch named', static fn () => $db->query('select id, name as x, grp as x from m order by id')->fetch(\PDO::FETCH_NAMED));
+    $try('fetch object', static fn () => array_map($dump, [$db->query($sql)->fetchObject()]));
+    $row = new class () {
+        public $ID = 'unset';
+        public $NAME;
+        public $GRP;
+        public $seen;
+
+        public function __construct($arg = null)
+        {
+            $this->seen = [$arg, $this->ID];
+        }
+    };
+    $class = get_class($row);
+    $try('fetch object class', static fn () => $dump($db->query($sql)->fetchObject($class, ['arg'])));
+    $try('fetch class', static fn () => array_map($dump, $db->query($sql)->fetchAll(\PDO::FETCH_CLASS, $class, ['arg'])));
+    $try('fetch class props late', static fn () => array_map($dump, $db->query($sql)->fetchAll(\PDO::FETCH_CLASS | \PDO::FETCH_PROPS_LATE, $class, ['arg'])));
+    $try('fetch classtype', static fn () => array_map($dump, $db->query("select 'stdClass', id from m order by id")->fetchAll(\PDO::FETCH_CLASS | \PDO::FETCH_CLASSTYPE)));
+    $try('fetch into', static function () use ($db, $sql, $dump) {
+        $o = new \stdClass();
+        $st = $db->query($sql);
+        $st->setFetchMode(\PDO::FETCH_INTO, $o);
+        $same = $st->fetch() === $o;
+        return [$same, $dump($o)];
+    });
+    $try('fetch func', static fn () => $db->query($sql)->fetchAll(\PDO::FETCH_FUNC, static fn ($a, $b, $c) => [$c, $b, $a]));
+    $try('bind column', static function () use ($db, $sql) {
+        $st = $db->query($sql);
+        $a = $b = null;
+        $bound = [$st->bindColumn(1, $a), $st->bindColumn('NAME', $b, \PDO::PARAM_STR)];
+        $got = [];
+        while ($r = $st->fetch(\PDO::FETCH_BOUND)) {
+            $got[] = [$r, $a, $b];
+        }
+        return [$bound, $got, $r];
+    });
+    $try('close cursor', static function () use ($db, $sql) {
+        $st = $db->prepare($sql);
+        $st->execute();
+        $first = $st->fetch(\PDO::FETCH_NUM);
+        $closed = $st->closeCursor();
+        $st->execute();
+        return [$first, $closed, count($st->fetchAll())];
+    });
+    foreach (['natural' => \PDO::NULL_NATURAL, 'empty string' => \PDO::NULL_EMPTY_STRING, 'to string' => \PDO::NULL_TO_STRING] as $name => $mode) {
+        $db->setAttribute(\PDO::ATTR_ORACLE_NULLS, $mode);
+        $try("oracle nulls $name", static fn () => $db->query("select name, '' from m where id = 3")->fetch(\PDO::FETCH_NUM));
+    }
+    $db->setAttribute(\PDO::ATTR_ORACLE_NULLS, \PDO::NULL_NATURAL);
+    $db->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_WARNING);
+    $warnings = 0;
+    set_error_handler(static function () use (&$warnings): bool {
+        $warnings++;
+        return true;
+    });
+    $out['errmode warning'] = [$db->query('select * from nosuchtable'), $db->errorCode(), $warnings];
+    restore_error_handler();
+    $db->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
+
     if ($serverMajor >= 4) {
         $db->exec('create table f4 (id integer, i128 int128, n38 numeric(38,4), df decfloat(34), df16 decfloat(16), tstz timestamp with time zone, ttz time with time zone)');
         $st = $db->prepare('insert into f4 values (?,?,?,?,?,?,?)');

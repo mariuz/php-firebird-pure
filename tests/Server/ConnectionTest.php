@@ -59,7 +59,16 @@ final class ConnectionTest extends TestCase
         if (Server::major() < $since) {
             self::markTestSkipped('Firebird ' . Server::major() . ' does not have this plugin');
         }
-        $c = new Connection(Server::options(self::$db, $options));
+        try {
+            $c = new Connection(Server::options(self::$db, $options));
+        } catch (FirebirdException $e) {
+            // a forced encryption plugin must never end in a session in clear
+            if (isset($options['cryptPlugin']) && self::serverEncryption() === null) {
+                self::assertStringContainsString('encryption was required', $e->getMessage());
+                return;
+            }
+            throw $e;
+        }
         if (isset($options['cryptPlugin'])) {
             self::assertSame($options['cryptPlugin'], $c->cryptPlugin);
         }
@@ -111,6 +120,90 @@ final class ConnectionTest extends TestCase
         $cmd = 'FBPURE_BIGINT=bcmath ' . escapeshellarg(PHP_BINARY) . ' -r ' . escapeshellarg($code) . ' '
             . escapeshellarg(\dirname(__DIR__, 2) . '/src/autoload.php') . ' ' . escapeshellarg(json_encode(Server::options(self::$db))) . ' 2>&1';
         self::assertSame('bcmath open', shell_exec($cmd));
+    }
+
+    /** The encryption plugin a default connection gets, null when the server has WireCrypt = Disabled */
+    private static function serverEncryption(): ?string
+    {
+        $c = new Connection(Server::options(self::$db));
+        $name = $c->cryptPlugin;
+        $c->close();
+        return $name;
+    }
+
+    public function testRequiredEncryption(): void
+    {
+        if (self::serverEncryption() === null) {
+            $this->expectException(FirebirdException::class);
+            $this->expectExceptionMessage('encryption was required');
+        }
+        $c = new Connection(Server::options(self::$db, ['wireCrypt' => 'required']));
+        self::assertNotNull($c->cryptPlugin);
+        $c->close();
+    }
+
+    public static function authPlugins(): array
+    {
+        return [['Srp256'], ['Srp']];
+    }
+
+    /** Against a server with WireCrypt = Required the refusal is checked, otherwise an unencrypted session. */
+    #[DataProvider('authPlugins')]
+    public function testWithoutWireEncryption(string $authPlugin): void
+    {
+        try {
+            $c = new Connection(Server::options(self::$db, ['wireCrypt' => false, 'authPlugin' => $authPlugin]));
+        } catch (FirebirdException $e) {
+            self::assertStringContainsStringIgnoringCase('encrypt', $e->getMessage());
+            return;
+        }
+        self::assertNull($c->cryptPlugin);
+        try {
+            new Connection(Server::options(self::$db, ['wireCrypt' => false, 'authPlugin' => $authPlugin, 'password' => 'wrong']));
+            self::fail('no exception');
+        } catch (FirebirdException $e) {
+            self::assertSame('28000', $e->sqlState);
+        }
+        $tr = $c->startTransaction();
+        $data = random_bytes(200000);
+        self::assertSame(md5($data), md5($c->readBlob($tr, $c->writeBlob($tr, $data))));
+        $c->commit($tr);
+        $c->close();
+    }
+
+    public static function charsets(): array
+    {
+        return [
+            ['WIN1252', "caf\xe9 \x80", 'café €'],
+            ['ISO8859_1', "caf\xe9", 'café'],
+            ['WIN1250', "\xbf\xf3\xb3\xe6", 'żółć'],
+            ['WIN1251', "\xcf\xf0\xe8", 'При'],
+        ];
+    }
+
+    /** Text goes in and comes out in the connection character set; the server converts. */
+    #[DataProvider('charsets')]
+    public function testConnectionCharsets(string $charset, string $bytes, string $utf8): void
+    {
+        $c = new Connection(Server::options(self::$db, ['charset' => $charset]));
+        $u = new Connection(Server::options(self::$db));
+        $tr = $c->startTransaction();
+        $c->executeImmediate($tr, "recreate table cs_$charset (s varchar(20) character set utf8, c char(8) character set utf8)");
+        $c->commit($tr);
+        $tr = $c->startTransaction();
+        $c->prepare($tr, "insert into cs_$charset values (?, ?)")->execute($tr, [$bytes, $bytes]);
+        $st = $c->prepare($tr, "select s, c from cs_$charset");
+        $st->execute($tr);
+        $row = $st->fetch();
+        self::assertSame([bin2hex($bytes), bin2hex(str_pad($bytes, 8))], array_map('bin2hex', $row));
+        $c->commit($tr);
+        $tr = $u->startTransaction();
+        $st = $u->prepare($tr, "select s from cs_$charset");
+        $st->execute($tr);
+        self::assertSame([$utf8], $st->fetch());
+        $u->rollback($tr);
+        $u->close();
+        $c->close();
     }
 
     public function testCreateAndDrop(): void

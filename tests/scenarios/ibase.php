@@ -251,7 +251,21 @@ if ($serverMajor >= 4) {
 
 $out['fbird twin'] = function_exists('fbird_connect') ? fbird_fetch_row(fbird_query($db, 'select 2 from rdb$database')) : 'no fbird_ functions';
 $out['client version type'] = gettype(ibase_get_client_version());
+// the less common flags
+foreach (['rec_version' => IBASE_COMMITTED | IBASE_REC_VERSION | IBASE_WAIT, 'no_rec_version' => IBASE_COMMITTED | IBASE_REC_NO_VERSION | IBASE_WAIT] as $name => $flags) {
+    $tr = ibase_trans($flags, $db);
+    $res = ibase_query($tr, 'select mon$isolation_mode, mon$lock_timeout from mon$transactions where mon$transaction_id = current_transaction');
+    $out["trans $name"] = ibase_fetch_row($res);
+    ibase_free_result($res);
+    ibase_commit($tr);
+}
+$out['fetch blobs flag'] = ibase_fetch_row(ibase_query($db, "select cast('abc' as blob sub_type text) from rdb\$database"), IBASE_FETCH_BLOBS);
 $out['commit default'] = ibase_commit($db);
 $out['close'] = ibase_close($db);
+
+$db = ibase_pconnect($database, $user, $password, 'UTF8');
+$out['pconnect'] = [$handle($db), ibase_fetch_row(ibase_query($db, 'select 1 from rdb$database'))];
+ibase_commit($db);
+$out['drop db'] = ibase_drop_db($db);
 
 echo json_encode($out, JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR | JSON_PRETTY_PRINT), "\n";

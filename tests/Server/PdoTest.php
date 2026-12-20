@@ -77,6 +77,19 @@ final class PdoTest extends TestCase
         $db = null;
     }
 
+    public function testUrlDsnWithRole(): void
+    {
+        $this->dbs[] = $path = Server::createDatabase('pdo');
+        $dsn = 'firebird:dbname=inet://' . Server::host() . ':' . Server::port() . '/' . $path . ';charset=UTF8';
+        $db = new PDO($dsn, Server::user(), Server::password());
+        $db->exec('create role tester');
+        $db->exec('grant tester to user ' . Server::user());
+        $db = null;
+        $db = new PDO($dsn . ';role=TESTER', Server::user(), Server::password());
+        self::assertSame('TESTER', trim($db->query('select current_role from rdb$database')->fetchColumn()));
+        $db = null;
+    }
+
     public function testScenarioRuns(): void
     {
         $out = $this->scenario(PDO::class);

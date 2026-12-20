@@ -67,6 +67,8 @@ final class Connection
     private const DPB_PROCESS_ID = 71;
     private const DPB_PROCESS_NAME = 74;
     private const DPB_SPECIFIC_AUTH_DATA = 84;
+    private const DPB_AUTH_PLUGIN_LIST = 85;
+    private const DPB_AUTH_PLUGIN_NAME = 86;
     private const DPB_SESSION_TIME_ZONE = 91;
     private const DPB_SET_BIND = 93;
 
@@ -108,6 +110,8 @@ final class Connection
     public int $lazy = 0;
 
     private int $dbHandle = -1;
+    /** @var array{0:Srp,1:string,2:string}|null SRP state, login and password, when the login is finished during op_attach */
+    private ?array $attachAuth = null;
     private ?string $serverVersion = null;
     /** @var array<int,string>|null */
     private static ?array $messages = null;
@@ -119,8 +123,9 @@ final class Connection
      *  - host (default "localhost"), port (default 3050), database (path or alias on the server)
      *  - user, password, role
      *  - charset (default "UTF8")
-     *  - wireCrypt: true (default: encrypt when the server offers a plugin we have), false (never)
-     *  - cryptPlugin: force "ChaCha64", "ChaCha" or "Arc4"
+     *  - wireCrypt: true (default: encrypt when the server offers a plugin we have; the session is in
+     *    clear when it does not, see $cryptPlugin), "required" (fail when it does not), false (never)
+     *  - cryptPlugin: force "ChaCha64", "ChaCha" or "Arc4"; fails when the server does not offer it
      *  - authPlugin: "Srp256" (default) or "Srp"
      *  - timeout: seconds for connecting and for every read (default: none)
      *  - create: true to create the database instead of attaching; pageSize (default 8192)
@@ -141,6 +146,10 @@ final class Connection
         $this->charset = strtoupper((string) ($options['charset'] ?? 'UTF8')) ?: 'NONE';
         $this->charsetWidth = self::charsetWidthByName($this->charset);
         $wireCrypt = (bool) ($options['wireCrypt'] ?? true);
+        $forcePlugin = $options['cryptPlugin'] ?? null;
+        if (!$wireCrypt && $forcePlugin !== null) {
+            throw new \InvalidArgumentException('cryptPlugin makes no sense with wireCrypt switched off');
+        }
         $authPlugin = (string) ($options['authPlugin'] ?? 'Srp256');
         if ($authPlugin !== 'Srp256' && $authPlugin !== 'Srp') {
             throw new \InvalidArgumentException("Unsupported authentication plugin '$authPlugin' (Srp256 and Srp are implemented)");
@@ -151,7 +160,11 @@ final class Connection
 
         $this->ch = new Channel($host, $port, (float) ($options['timeout'] ?? 0));
         try {
-            $authData = $this->handshake($database, $user, $password, $authPlugin, $wireCrypt, $options['cryptPlugin'] ?? null);
+            $authData = $this->handshake($database, $user, $password, $authPlugin, $wireCrypt, $forcePlugin);
+            // checked before anything but the login has been sent
+            if ($this->cryptPlugin === null && ($forcePlugin !== null || ($options['wireCrypt'] ?? null) === 'required')) {
+                throw new FirebirdException('Wire encryption was required, but the server does not offer it', [335545064], -902, '28000');
+            }
             $this->attach($database, $user, $authData, $options);
         } catch (\Throwable $e) {
             $this->ch->close();
@@ -245,6 +258,17 @@ final class Connection
                     '28000'
                 );
             }
+            if (\strlen($user) > 2 && $user[0] === '"' && substr($user, -1) === '"') {
+                $login = str_replace('""', '"', substr($user, 1, -1));
+            } else {
+                $login = strtoupper($user);
+            }
+            if ($data === '' && $op === self::OP_ACCEPT_DATA) {
+                // another plugin than the one we started with, and no encryption: the login continues in op_attach
+                $this->authPlugin = $plugin;
+                $this->attachAuth = [$srp, $login, $password];
+                return $srp->publicKeyHex();
+            }
             if ($data === '') {
                 // the server chose another plugin than the one we started with
                 $ch->write(pack('N', self::OP_CONT_AUTH)
@@ -264,11 +288,6 @@ final class Connection
             }
             if ($data === '') {
                 throw new FirebirdException('Your user name and password are not defined. Ask your database administrator to set up a Firebird login.', [335544472], -902, '28000');
-            }
-            if (\strlen($user) > 2 && $user[0] === '"' && substr($user, -1) === '"') {
-                $login = str_replace('""', '"', substr($user, 1, -1));
-            } else {
-                $login = strtoupper($user);
             }
             [$proof, $sessionKey] = $srp->proof($login, $password, $data, $plugin === 'Srp256' ? 'sha256' : 'sha1');
             $authData = bin2hex($proof);
@@ -346,14 +365,19 @@ final class Connection
     /** @param array<string,mixed> $options */
     private function attach(string $database, string $user, ?string $authData, array $options): void
     {
-        $item = static function (int $k, string $v): string {
+        // version 2 parameter block: 4-byte lengths, needed for the public key; otherwise the usual version 1
+        $wide = $this->attachAuth !== null;
+        $item = static function (int $k, string $v) use ($wide): string {
+            if ($wide) {
+                return \chr($k) . pack('V', \strlen($v)) . $v;
+            }
             if (\strlen($v) > 255) {
                 throw new \InvalidArgumentException('A connection parameter is longer than 255 bytes');
             }
             return \chr($k) . \chr(\strlen($v)) . $v;
         };
         $create = !empty($options['create']);
-        $dpb = "\x01";
+        $dpb = $wide ? "\x02" : "\x01";
         if ($create) {
             $dpb .= $item(self::DPB_SET_DB_CHARSET, $this->charset);
         }
@@ -365,6 +389,9 @@ final class Connection
             . $item(self::DPB_PROCESS_NAME, substr((string) ($_SERVER['argv'][0] ?? \PHP_SAPI), -255));
         if ($authData !== null) {
             $dpb .= $item(self::DPB_SPECIFIC_AUTH_DATA, $authData);
+        }
+        if ($this->attachAuth !== null) {
+            $dpb .= $item(self::DPB_AUTH_PLUGIN_NAME, $this->authPlugin) . $item(self::DPB_AUTH_PLUGIN_LIST, 'Srp256,Srp');
         }
         if ($this->protocol >= 16) {
             if (($options['timeZone'] ?? '') !== '') {
@@ -382,6 +409,27 @@ final class Connection
         }
         $this->ch->write(pack('N2', $create ? self::OP_CREATE : self::OP_ATTACH, 0)
             . self::xdrBytes($database) . self::xdrBytes($dpb));
+        if ($this->attachAuth !== null) {
+            [$srp, $login, $password] = $this->attachAuth;
+            $this->attachAuth = null;
+            $op = $this->nextOp();
+            if ($op === self::OP_RESPONSE) {
+                $this->parseResponse(); // throws the server's error
+            }
+            if ($op !== self::OP_CONT_AUTH) {
+                throw new FirebirdException("Unexpected reply during authentication: operation $op");
+            }
+            $data = $this->ch->readBuffer();
+            $this->ch->readBuffer(); // plugin
+            $this->ch->readBuffer(); // plugin list
+            $this->ch->readBuffer(); // keys
+            if ($data === '') {
+                throw new FirebirdException('Your user name and password are not defined. Ask your database administrator to set up a Firebird login.', [335544472], -902, '28000');
+            }
+            [$proof] = $srp->proof($login, $password, $data, $this->authPlugin === 'Srp256' ? 'sha256' : 'sha1');
+            $this->ch->write(pack('N', self::OP_CONT_AUTH) . self::xdrBytes(bin2hex($proof))
+                . self::xdrBytes($this->authPlugin) . self::xdrBytes('Srp256,Srp') . self::xdrBytes(''));
+        }
         [$this->dbHandle] = $this->response();
     }
 

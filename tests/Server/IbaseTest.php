@@ -35,6 +35,14 @@ final class IbaseTest extends TestCase
             $out = json_decode($text, true);
             self::assertIsArray($out, "The scenario did not finish:\n" . substr($text, 0, 3000));
             self::assertSame($withExtension ? 'extension' : 'pure', $out['implementation']);
+            // the scenario ends with ibase_drop_db()
+            self::assertTrue($out['drop db']);
+            try {
+                new \FirebirdPure\Connection(Server::options($db));
+                self::fail('ibase_drop_db() left the database');
+            } catch (\FirebirdPure\FirebirdException $e) {
+                self::assertSame('08001', $e->sqlState);
+            }
             return $out;
         } finally {
             Server::dropDatabase($db);
