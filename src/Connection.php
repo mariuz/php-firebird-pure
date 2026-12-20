@@ -125,8 +125,9 @@ final class Connection
      *  - timeout: seconds for connecting and for every read (default: none)
      *  - create: true to create the database instead of attaching; pageSize (default 8192)
      *  - timeZone: session time zone (Firebird 4+)
-     *  - nativeTypes: false (default) asks a Firebird 4+ server to send DECFLOAT and the
-     *    WITH TIME ZONE types as VARCHAR; true leaves them as they are (their raw bytes are returned)
+     *  - nativeTypes: false (default) asks a Firebird 4+ server to send DECFLOAT as VARCHAR and the
+     *    WITH TIME ZONE types together with their offset; true leaves them as they are (DECFLOAT then
+     *    comes as raw bytes, and local times are computed with PHP's time zone database)
      *
      * @param array<string,mixed> $options
      */
@@ -370,7 +371,7 @@ final class Connection
                 $dpb .= $item(self::DPB_SESSION_TIME_ZONE, (string) $options['timeZone']);
             }
             if (empty($options['nativeTypes'])) {
-                $dpb .= $item(self::DPB_SET_BIND, 'decfloat to varchar;timestamp with time zone to varchar;time with time zone to varchar');
+                $dpb .= $item(self::DPB_SET_BIND, 'decfloat to varchar;time zone to extended');
             }
         }
         if ($create) {
@@ -423,6 +424,20 @@ final class Connection
                 return 2;
         }
         return 1;
+    }
+
+    /** @var string[]|null */
+    private static ?array $zones = null;
+
+    /** The name of a Firebird time zone id: a region name, or an offset such as "+02:00". */
+    public static function timeZoneName(int $id): string
+    {
+        if ($id <= 2878) {
+            $m = $id - 1439;
+            return sprintf('%s%02d:%02d', $m < 0 ? '-' : '+', intdiv(abs($m), 60), abs($m) % 60);
+        }
+        self::$zones ??= require __DIR__ . '/Wire/timezones.php';
+        return self::$zones[65535 - $id] ?? "TZ#$id";
     }
 
     // ------------------------------------------------------------------ replies

@@ -1,0 +1,486 @@
+<?php
+
+declare(strict_types=1);
+
+namespace FirebirdPure;
+
+/**
+ * A PDO-style connection on top of the pure PHP protocol code, modelled on pdo_firebird.
+ *
+ * It extends \PDO, so it passes `instanceof \PDO` and PDO type hints, but nothing of
+ * PDO's own C code is used: every method is implemented here.
+ *
+ *     $db = new FirebirdPure\PDO('firebird:dbname=localhost:/data/app.fdb;charset=UTF8', 'SYSDBA', 'masterkey');
+ */
+class PDO extends \PDO
+{
+    public const VERSION = '0.1.0';
+
+    // The attributes and values of Pdo\Firebird, with the same numbers
+    public const ATTR_DATE_FORMAT = 1000;
+    public const ATTR_TIME_FORMAT = 1001;
+    public const ATTR_TIMESTAMP_FORMAT = 1002;
+    public const TRANSACTION_ISOLATION_LEVEL = 1003;
+    public const READ_COMMITTED = 1004;
+    public const REPEATABLE_READ = 1005;
+    public const SERIALIZABLE = 1006;
+    public const WRITABLE_TRANSACTION = 1007;
+
+    private ?Connection $conn = null;
+    /** Current transaction handle, 0 when none is active */
+    private int $tr = 0;
+    private bool $manualTx = false;
+    private bool $autoCommit = true;
+    private int $errMode = \PDO::ERRMODE_EXCEPTION;
+    private int $case = \PDO::CASE_NATURAL;
+    private int $defaultFetchMode = \PDO::FETCH_BOTH;
+    private bool $stringify = false;
+    private int $oracleNulls = \PDO::NULL_NATURAL;
+    private bool $fetchTableNames = false;
+    private int $isolation = self::REPEATABLE_READ;
+    private bool $writable = true;
+    private ?string $dateFormat = null;
+    private ?string $timeFormat = null;
+    private ?string $timestampFormat = null;
+    /** @var array{0:string,1:?int,2:?string} */
+    private array $error = ['00000', null, null];
+    /** @var array{0:class-string,1:array}|null */
+    private ?array $statementClass = null;
+
+    /**
+     * @param string     $dsn      "firebird:dbname=host/port:path;charset=UTF8;role=NAME"
+     * @param array|null $options  PDO attributes; also "wireCrypt", "timeout", "cryptPlugin", "authPlugin" by name
+     */
+    public function __construct(string $dsn, ?string $username = null, #[\SensitiveParameter] ?string $password = null, ?array $options = null)
+    {
+        $options ??= [];
+        try {
+            $parts = Dsn::parsePdo($dsn);
+        } catch (\InvalidArgumentException $e) {
+            throw new PDOException('could not find driver', 'HY000', 0);
+        }
+        if (!isset($parts['dbname']) || $parts['dbname'] === '') {
+            throw new PDOException('SQLSTATE[HY000]: the DSN has no dbname', 'HY000', 0);
+        }
+        $target = Dsn::parseDatabase($parts['dbname']);
+        $connOptions = $target + [
+            'user' => $username ?? ($parts['user'] ?? ''),
+            'password' => $password ?? ($parts['password'] ?? ''),
+            'charset' => $parts['charset'] ?? 'NONE',
+            'role' => $parts['role'] ?? '',
+        ];
+        foreach (['wireCrypt', 'timeout', 'cryptPlugin', 'authPlugin', 'timeZone'] as $k) {
+            if (\array_key_exists($k, $options)) {
+                $connOptions[$k] = $options[$k];
+                unset($options[$k]);
+            }
+        }
+        if (isset($options[\PDO::ATTR_TIMEOUT])) {
+            $connOptions['timeout'] = (float) $options[\PDO::ATTR_TIMEOUT];
+        }
+        if (isset($options[\PDO::ATTR_ERRMODE])) {
+            $this->errMode = (int) $options[\PDO::ATTR_ERRMODE];
+        }
+        $level = $options[self::TRANSACTION_ISOLATION_LEVEL] ?? self::REPEATABLE_READ;
+        if (!\in_array($level, [self::READ_COMMITTED, self::REPEATABLE_READ, self::SERIALIZABLE], true)) {
+            throw new \ValueError('Pdo\Firebird::TRANSACTION_ISOLATION_LEVEL must be a valid transaction isolation level '
+                . '(Pdo\Firebird::READ_COMMITTED, Pdo\Firebird::REPEATABLE_READ, or Pdo\Firebird::SERIALIZABLE)');
+        }
+        try {
+            $this->conn = new Connection($connOptions);
+        } catch (FirebirdException $e) {
+            // like PDO, the constructor always throws
+            throw PDOException::fromFirebird($e);
+        }
+        foreach ($options as $attr => $value) {
+            if (\is_int($attr) && $attr !== \PDO::ATTR_TIMEOUT && $attr !== \PDO::ATTR_PERSISTENT) {
+                $this->setAttribute($attr, $value);
+            }
+        }
+    }
+
+    /** The low-level connection, for what PDO has no method for. */
+    public function getConnection(): Connection
+    {
+        if ($this->conn === null) {
+            throw new PDOException('SQLSTATE[08003]: the connection is closed', '08003', 0);
+        }
+        return $this->conn;
+    }
+
+    /** The same as Pdo\Firebird::getApiVersion(); there is no client library here, so this is the protocol version times 10. */
+    public static function getApiVersion(): int
+    {
+        return 40;
+    }
+
+    // ------------------------------------------------------------------ transactions
+
+    /**
+     * The transaction statements run in; started when needed.
+     *
+     * @internal
+     */
+    public function tr(): int
+    {
+        if ($this->tr === 0) {
+            $this->tr = $this->getConnection()->startTransaction($this->tpb(!$this->manualTx));
+        }
+        return $this->tr;
+    }
+
+    private function tpb(bool $forAutoCommit): string
+    {
+        $tpb = \chr(Connection::TPB_VERSION3) . \chr($this->writable ? Connection::TPB_WRITE : Connection::TPB_READ);
+        if ($forAutoCommit || $this->isolation === self::READ_COMMITTED) {
+            return $tpb . \chr(Connection::TPB_READ_COMMITTED) . \chr(Connection::TPB_REC_VERSION);
+        }
+        return $tpb . \chr($this->isolation === self::SERIALIZABLE ? Connection::TPB_CONSISTENCY : Connection::TPB_CONCURRENCY);
+    }
+
+    /**
+     * Called after each statement execution: in auto-commit mode the work is committed,
+     * keeping the transaction (and open cursors) alive, as pdo_firebird does.
+     *
+     * @internal
+     */
+    public function afterExecute(): void
+    {
+        if ($this->autoCommit && !$this->manualTx && $this->tr !== 0) {
+            $this->conn->commitRetaining($this->tr);
+        }
+    }
+
+    public function beginTransaction(): bool
+    {
+        if ($this->manualTx) {
+            throw PDOException::plain('There is already an active transaction');
+        }
+        try {
+            if ($this->tr !== 0) {
+                $tr = $this->tr;
+                $this->tr = 0;
+                $this->getConnection()->commit($tr);
+            }
+            $this->manualTx = true;
+            $this->tr = $this->getConnection()->startTransaction($this->tpb(false));
+        } catch (FirebirdException $e) {
+            $this->manualTx = false;
+            return $this->raise($e);
+        }
+        return true;
+    }
+
+    public function commit(): bool
+    {
+        if (!$this->manualTx) {
+            throw PDOException::plain('There is no active transaction');
+        }
+        return $this->end(true);
+    }
+
+    public function rollBack(): bool
+    {
+        if (!$this->manualTx) {
+            throw PDOException::plain('There is no active transaction');
+        }
+        return $this->end(false);
+    }
+
+    private function end(bool $commit): bool
+    {
+        $tr = $this->tr;
+        $this->tr = 0;
+        $this->manualTx = false;
+        try {
+            if ($tr !== 0) {
+                $commit ? $this->getConnection()->commit($tr) : $this->getConnection()->rollback($tr);
+            }
+        } catch (FirebirdException $e) {
+            return $this->raise($e);
+        }
+        return true;
+    }
+
+    public function inTransaction(): bool
+    {
+        return $this->manualTx;
+    }
+
+    // ------------------------------------------------------------------ statements
+
+    public function prepare(string $query, array $options = []): \PDOStatement|false
+    {
+        $this->error = ['00000', null, null];
+        try {
+            [$sql, $names] = Dsn::rewriteNamed($query);
+            $st = $this->getConnection()->prepare($this->tr(), $sql);
+        } catch (FirebirdException $e) {
+            return $this->raise($e);
+        }
+        $class = $this->statementClass[0] ?? PDOStatement::class;
+        if ($class !== PDOStatement::class) {
+            /** @var PDOStatement $stmt */
+            $stmt = (new \ReflectionClass($class))->newInstanceWithoutConstructor();
+            $stmt->init($this, $st, $query, $names);
+            if (method_exists($stmt, '__construct') && (new \ReflectionMethod($stmt, '__construct'))->getDeclaringClass()->getName() !== PDOStatement::class) {
+                $ctor = new \ReflectionMethod($stmt, '__construct');
+                $ctor->setAccessible(true);
+                $ctor->invokeArgs($stmt, $this->statementClass[1] ?? []);
+            }
+            return $stmt;
+        }
+        return new PDOStatement($this, $st, $query, $names);
+    }
+
+    public function query(string $query, ?int $fetchMode = null, mixed ...$fetchModeArgs): \PDOStatement|false
+    {
+        $stmt = $this->prepare($query);
+        if ($stmt === false) {
+            return false;
+        }
+        if ($fetchMode !== null) {
+            $stmt->setFetchMode($fetchMode, ...$fetchModeArgs);
+        }
+        try {
+            if (!$stmt->execute()) {
+                $this->error = $stmt->errorInfo();
+                return false;
+            }
+        } catch (\PDOException $e) {
+            $this->error = $stmt->errorInfo();
+            throw $e;
+        }
+        return $stmt;
+    }
+
+    public function exec(string $statement): int|false
+    {
+        $this->error = ['00000', null, null];
+        try {
+            $conn = $this->getConnection();
+            $tr = $this->tr();
+            $st = $conn->prepare($tr, $statement);
+            try {
+                $isDml = \in_array($st->type, [Statement::TYPE_INSERT, Statement::TYPE_UPDATE, Statement::TYPE_DELETE], true);
+                $st->execute($tr, [], $isDml);
+                $count = $isDml ? $st->affectedRows() : 0;
+            } finally {
+                $st->free();
+            }
+            $this->afterExecute();
+            return $count;
+        } catch (FirebirdException $e) {
+            return $this->raise($e);
+        }
+    }
+
+    public function lastInsertId(?string $name = null): string|false
+    {
+        // pdo_firebird has no lastInsertId() either; use INSERT ... RETURNING
+        $this->error = ['IM001', null, null];
+        if ($this->errMode === \PDO::ERRMODE_EXCEPTION) {
+            throw new PDOException('SQLSTATE[IM001]: Driver does not support this function: driver does not support lastInsertId()', 'IM001', 0);
+        }
+        if ($this->errMode === \PDO::ERRMODE_WARNING) {
+            trigger_error('PDO::lastInsertId(): SQLSTATE[IM001]: Driver does not support this function: driver does not support lastInsertId()', E_USER_WARNING);
+        }
+        return false;
+    }
+
+    public function quote(string $string, int $type = \PDO::PARAM_STR): string|false
+    {
+        return "'" . str_replace("'", "''", $string) . "'";
+    }
+
+    // ------------------------------------------------------------------ errors
+
+    public function errorCode(): ?string
+    {
+        return $this->error[0] === '' ? null : $this->error[0];
+    }
+
+    public function errorInfo(): array
+    {
+        return $this->error;
+    }
+
+    /**
+     * Record an error and report it the way the error mode asks for.
+     *
+     * @internal
+     * @return false
+     */
+    public function raise(FirebirdException $e, ?PDOStatement $stmt = null): bool
+    {
+        $ex = PDOException::fromFirebird($e);
+        $this->error = $ex->errorInfo;
+        if ($stmt !== null) {
+            $stmt->setError($ex->errorInfo);
+        }
+        if ($this->errMode === \PDO::ERRMODE_EXCEPTION) {
+            throw $ex;
+        }
+        if ($this->errMode === \PDO::ERRMODE_WARNING) {
+            trigger_error($ex->getMessage(), E_USER_WARNING);
+        }
+        return false;
+    }
+
+    // ------------------------------------------------------------------ attributes
+
+    public function setAttribute(int $attribute, mixed $value): bool
+    {
+        switch ($attribute) {
+            case \PDO::ATTR_ERRMODE:
+                if (!\in_array($value, [\PDO::ERRMODE_SILENT, \PDO::ERRMODE_WARNING, \PDO::ERRMODE_EXCEPTION], true)) {
+                    throw new \ValueError('Error mode must be one of the PDO::ERRMODE_* constants');
+                }
+                $this->errMode = $value;
+                return true;
+            case \PDO::ATTR_CASE:
+                $this->case = (int) $value;
+                return true;
+            case \PDO::ATTR_DEFAULT_FETCH_MODE:
+                $this->defaultFetchMode = (int) $value;
+                return true;
+            case \PDO::ATTR_STRINGIFY_FETCHES:
+                $this->stringify = (bool) $value;
+                return true;
+            case \PDO::ATTR_ORACLE_NULLS:
+                $this->oracleNulls = (int) $value;
+                return true;
+            case \PDO::ATTR_FETCH_TABLE_NAMES:
+                $this->fetchTableNames = (bool) $value;
+                return true;
+            case \PDO::ATTR_STATEMENT_CLASS:
+                if (!\is_array($value) || !isset($value[0]) || !is_a($value[0], PDOStatement::class, true)) {
+                    throw new \TypeError('PDO::ATTR_STATEMENT_CLASS value must be an array [class extending ' . PDOStatement::class . ', constructor arguments]');
+                }
+                $this->statementClass = [$value[0], $value[1] ?? []];
+                return true;
+            case \PDO::ATTR_AUTOCOMMIT:
+                $value = (bool) $value;
+                if ($this->manualTx) {
+                    throw PDOException::plain('Cannot change autocommit mode while a transaction is already open');
+                }
+                if ($value !== $this->autoCommit) {
+                    try {
+                        if ($this->tr !== 0) {
+                            // leaving either mode ends the current transaction
+                            $tr = $this->tr;
+                            $this->tr = 0;
+                            $this->autoCommit ? $this->conn->commit($tr) : $this->conn->rollback($tr);
+                        }
+                    } catch (FirebirdException $e) {
+                        return $this->raise($e);
+                    }
+                    $this->autoCommit = $value;
+                }
+                return true;
+            case self::ATTR_DATE_FORMAT:
+                $this->dateFormat = $value === null ? null : (string) $value;
+                return true;
+            case self::ATTR_TIME_FORMAT:
+                $this->timeFormat = $value === null ? null : (string) $value;
+                return true;
+            case self::ATTR_TIMESTAMP_FORMAT:
+                $this->timestampFormat = $value === null ? null : (string) $value;
+                return true;
+            case self::TRANSACTION_ISOLATION_LEVEL:
+                if (!\in_array($value, [self::READ_COMMITTED, self::REPEATABLE_READ, self::SERIALIZABLE], true)) {
+                    throw new \ValueError('Pdo\Firebird::TRANSACTION_ISOLATION_LEVEL must be a valid transaction isolation level '
+                        . '(Pdo\Firebird::READ_COMMITTED, Pdo\Firebird::REPEATABLE_READ, or Pdo\Firebird::SERIALIZABLE)');
+                }
+                $this->isolation = $value;
+                return true;
+            case self::WRITABLE_TRANSACTION:
+                $value = (bool) $value;
+                if ($value !== $this->writable) {
+                    if ($this->manualTx) {
+                        throw PDOException::plain('Cannot change access mode while a transaction is already open');
+                    }
+                    try {
+                        if ($this->tr !== 0) {
+                            $tr = $this->tr;
+                            $this->tr = 0;
+                            $this->conn->commit($tr);
+                        }
+                    } catch (FirebirdException $e) {
+                        return $this->raise($e);
+                    }
+                    $this->writable = $value;
+                }
+                return true;
+        }
+        return false;
+    }
+
+    public function getAttribute(int $attribute): mixed
+    {
+        switch ($attribute) {
+            case \PDO::ATTR_DRIVER_NAME:
+                return 'firebird';
+            case \PDO::ATTR_ERRMODE:
+                return $this->errMode;
+            case \PDO::ATTR_CASE:
+                return $this->case;
+            case \PDO::ATTR_DEFAULT_FETCH_MODE:
+                return $this->defaultFetchMode;
+            case \PDO::ATTR_STRINGIFY_FETCHES:
+                return $this->stringify;
+            case \PDO::ATTR_ORACLE_NULLS:
+                return $this->oracleNulls;
+            case \PDO::ATTR_FETCH_TABLE_NAMES:
+                return $this->fetchTableNames;
+            case \PDO::ATTR_AUTOCOMMIT:
+                return $this->autoCommit;
+            case \PDO::ATTR_PERSISTENT:
+                return false;
+            case \PDO::ATTR_STATEMENT_CLASS:
+                return $this->statementClass ?? [PDOStatement::class];
+            case \PDO::ATTR_CONNECTION_STATUS:
+                return $this->conn !== null && $this->conn->isOpen() && $this->conn->ping();
+            case \PDO::ATTR_CLIENT_VERSION:
+                return 'firebird-pure ' . self::VERSION . ' (wire protocol ' . $this->getConnection()->protocol . ')';
+            case \PDO::ATTR_SERVER_VERSION:
+            case \PDO::ATTR_SERVER_INFO:
+                return $this->getConnection()->serverVersion();
+            case self::ATTR_DATE_FORMAT:
+                return $this->dateFormat ?? '%Y-%m-%d';
+            case self::ATTR_TIME_FORMAT:
+                return $this->timeFormat ?? '%H:%M:%S';
+            case self::ATTR_TIMESTAMP_FORMAT:
+                return $this->timestampFormat ?? '%Y-%m-%d %H:%M:%S';
+            case self::TRANSACTION_ISOLATION_LEVEL:
+                return $this->isolation;
+            case self::WRITABLE_TRANSACTION:
+                return $this->writable;
+        }
+        $this->error = ['IM001', null, null];
+        if ($this->errMode === \PDO::ERRMODE_EXCEPTION) {
+            throw new PDOException('SQLSTATE[IM001]: Driver does not support this function: driver does not support that attribute', 'IM001', 0);
+        }
+        return false;
+    }
+
+    /**
+     * What a statement needs to know about the connection's settings.
+     *
+     * @internal
+     * @return array{case:int,fetchMode:int,stringify:bool,nulls:int,tableNames:bool,date:?string,time:?string,timestamp:?string}
+     */
+    public function fetchSettings(): array
+    {
+        return [
+            'case' => $this->case,
+            'fetchMode' => $this->defaultFetchMode,
+            'stringify' => $this->stringify,
+            'nulls' => $this->oracleNulls,
+            'tableNames' => $this->fetchTableNames,
+            'date' => $this->dateFormat === null ? null : Dsn::strftimeToDate($this->dateFormat),
+            'time' => $this->timeFormat === null ? null : Dsn::strftimeToDate($this->timeFormat),
+            'timestamp' => $this->timestampFormat === null ? null : Dsn::strftimeToDate($this->timestampFormat),
+        ];
+    }
+}

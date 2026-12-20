@@ -15,5 +15,8 @@ RUN git clone --depth 1 --branch ${PHP_FIREBIRD_TAG} https://github.com/Firebird
 COPY --from=fb /opt/firebird /opt/firebird
 RUN echo /opt/firebird/lib > /etc/ld.so.conf.d/000-firebird5.conf && ldconfig
 ENV FIREBIRD=/opt/firebird
+# PHPUnit needs mbstring
+RUN apt-get update && apt-get install -y --no-install-recommends libonig-dev && rm -rf /var/lib/apt/lists/* \
+    && docker-php-ext-install -j"$(nproc)" mbstring
 COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
 WORKDIR /app

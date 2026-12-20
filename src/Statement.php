@@ -55,6 +55,8 @@ final class Statement
     private const K_INT128 = 13;
     private const K_RAW = 14;
     private const K_TEXT_MB = 15;
+    private const K_TIMESTAMP_TZ = 16;
+    private const K_TIME_TZ = 17;
 
     private const DESCRIBE = "\x07\x09\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x08";
 
@@ -384,13 +386,23 @@ final class Statement
                     break;
                 case Column::SQL_TIME_TZ:
                     $blr .= "\x1c";
-                    $kind = self::K_RAW;
+                    $kind = self::K_TIME_TZ;
                     $wire = 8;
                     break;
                 case Column::SQL_TIMESTAMP_TZ:
                     $blr .= "\x1d";
-                    $kind = self::K_RAW;
+                    $kind = self::K_TIMESTAMP_TZ;
                     $wire = 12;
+                    break;
+                case Column::SQL_TIME_TZ_EX:
+                    $blr .= "\x1e";
+                    $kind = self::K_TIME_TZ;
+                    $wire = 12;
+                    break;
+                case Column::SQL_TIMESTAMP_TZ_EX:
+                    $blr .= "\x1f";
+                    $kind = self::K_TIMESTAMP_TZ;
+                    $wire = 16;
                     break;
                 case Column::SQL_DEC64:
                     $blr .= "\x18";
@@ -847,6 +859,12 @@ final class Statement
                     $chars = \strlen(preg_replace('/[\x80-\xBF]+/', '', $v) ?? $v);
                     $row[] = $chars < $this->extra[$i] ? $v . str_repeat(' ', $this->extra[$i] - $chars) : $v;
                     break;
+                case 16: // K_TIMESTAMP_TZ: UTC date and time, zone id, and with the extended form the offset in minutes
+                    $row[] = $this->timestampTz(substr($buf, $pos, $ln));
+                    break;
+                case 17: // K_TIME_TZ
+                    $row[] = $this->timeTz(substr($buf, $pos, $ln));
+                    break;
                 case 13: // K_INT128
                     $row[] = self::int128(substr($buf, $pos, 16), $this->extra[$i]);
                     break;
@@ -883,6 +901,70 @@ final class Statement
             $this->dateCache = [];
         }
         return $this->dateCache[$n] = sprintf('%04d-%02d-%02d', $year, $month, $day);
+    }
+
+    private function timestampTz(string $raw): string
+    {
+        $d = unpack('N4', $raw . "\0\0\0\0");
+        $zone = $d[3] & 0xFFFF;
+        $day = $d[1] > 0x7FFFFFFF ? $d[1] - 0x100000000 : $d[1];
+        $ticks = $d[2];
+        if (\strlen($raw) >= 16) {
+            $offset = $d[4] & 0xFFFF;
+            $offset = $offset > 0x7FFF ? $offset - 0x10000 : $offset;
+        } elseif ($zone <= 2878) {
+            $offset = $zone - 1439;
+        } else {
+            // no offset from the server: ask PHP's time zone database
+            try {
+                $utc = new \DateTimeImmutable($this->date($day) . sprintf(' %02d:%02d:%02d', intdiv($ticks, 36000000), intdiv($ticks, 600000) % 60, intdiv($ticks, 10000) % 60), new \DateTimeZone('UTC'));
+                $offset = intdiv((new \DateTimeZone(Connection::timeZoneName($zone)))->getOffset($utc), 60);
+            } catch (\Throwable $e) {
+                $offset = 0;
+            }
+        }
+        $ticks += $offset * 600000;
+        if ($ticks < 0) {
+            $ticks += 864000000;
+            $day--;
+        } elseif ($ticks >= 864000000) {
+            $ticks -= 864000000;
+            $day++;
+        }
+        $s = intdiv($ticks, 10000);
+        $v = ($this->dateCache[$day] ?? $this->date($day)) . sprintf(' %02d:%02d:%02d', intdiv($s, 3600), intdiv($s, 60) % 60, $s % 60);
+        if ($this->fractionDigits > 0) {
+            $v .= '.' . substr(sprintf('%04d', $ticks % 10000), 0, $this->fractionDigits);
+        }
+        return $v . ' ' . Connection::timeZoneName($zone);
+    }
+
+    private function timeTz(string $raw): string
+    {
+        $d = unpack('N3', $raw . "\0\0\0\0");
+        $zone = $d[2] & 0xFFFF;
+        $ticks = $d[1];
+        if (\strlen($raw) >= 12) {
+            $offset = $d[3] & 0xFFFF;
+            $offset = $offset > 0x7FFF ? $offset - 0x10000 : $offset;
+        } elseif ($zone <= 2878) {
+            $offset = $zone - 1439;
+        } else {
+            try {
+                // Firebird resolves a region for a time without a date on 2020-01-01
+                $utc = new \DateTimeImmutable('2020-01-01 00:00:00', new \DateTimeZone('UTC'));
+                $offset = intdiv((new \DateTimeZone(Connection::timeZoneName($zone)))->getOffset($utc), 60);
+            } catch (\Throwable $e) {
+                $offset = 0;
+            }
+        }
+        $ticks = (($ticks + $offset * 600000) % 864000000 + 864000000) % 864000000;
+        $s = intdiv($ticks, 10000);
+        $v = sprintf('%02d:%02d:%02d', intdiv($s, 3600), intdiv($s, 60) % 60, $s % 60);
+        if ($this->fractionDigits > 0) {
+            $v .= '.' . substr(sprintf('%04d', $ticks % 10000), 0, $this->fractionDigits);
+        }
+        return $v . ' ' . Connection::timeZoneName($zone);
     }
 
     /** An integer and a count of decimal places as a decimal string. */

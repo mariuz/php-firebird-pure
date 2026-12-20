@@ -23,6 +23,8 @@ final class Column
     public const SQL_TIME = 560;
     public const SQL_DATE = 570;
     public const SQL_INT64 = 580;
+    public const SQL_TIMESTAMP_TZ_EX = 32748;
+    public const SQL_TIME_TZ_EX = 32750;
     public const SQL_INT128 = 32752;
     public const SQL_TIMESTAMP_TZ = 32754;
     public const SQL_TIME_TZ = 32756;
@@ -70,8 +72,10 @@ final class Column
             case self::SQL_ARRAY: return 'ARRAY';
             case self::SQL_QUAD: return 'QUAD';
             case self::SQL_BOOLEAN: return 'BOOLEAN';
-            case self::SQL_TIMESTAMP_TZ: return 'TIMESTAMP WITH TIME ZONE';
-            case self::SQL_TIME_TZ: return 'TIME WITH TIME ZONE';
+            case self::SQL_TIMESTAMP_TZ:
+            case self::SQL_TIMESTAMP_TZ_EX: return 'TIMESTAMP WITH TIME ZONE';
+            case self::SQL_TIME_TZ:
+            case self::SQL_TIME_TZ_EX: return 'TIME WITH TIME ZONE';
             case self::SQL_DEC64:
             case self::SQL_DEC128:
             case self::SQL_DEC_FIXED: return 'DECFLOAT';
