@@ -14,7 +14,7 @@ namespace FirebirdPure;
  */
 class PDO extends \PDO
 {
-    public const VERSION = '0.1.0';
+    public const VERSION = '0.2.0';
 
     // The attributes and values of Pdo\Firebird, with the same numbers
     public const ATTR_DATE_FORMAT = 1000;

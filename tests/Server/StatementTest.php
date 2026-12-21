@@ -228,4 +228,31 @@ final class StatementTest extends TestCase
             $this->one('select cast(? as int128), cast(? as numeric(38,4)) from rdb$database', ['-170141183460469231731687303715884105728', '0.0001'])
         );
     }
+
+    /** Firebird 6 converts a text BLOB only when its character set is in the message description. */
+    public function testTextBlobCharacterSets(): void
+    {
+        $this->c->executeImmediate($this->tr, 'create table cs (u blob sub_type text character set utf8,
+            w blob sub_type text character set win1252, b blob)');
+        $this->c->commit($this->tr);
+        $this->tr = $this->c->startTransaction();
+        $utf8 = 'é€';
+        foreach (['UTF8' => $utf8, 'WIN1252' => "\xe9\x80"] as $charset => $text) {
+            $c = new Connection(Server::options(self::$db, ['charset' => $charset]));
+            $tr = $c->startTransaction();
+            $st = $c->prepare($tr, 'insert into cs values (?, ?, ?)');
+            $st->execute($tr, [$text, $text, $text]);
+            $st->execute($tr, [new BlobId($c->writeBlob($tr, $text)), null, new BlobId($c->writeBlob($tr, $text))]);
+            $st = $c->prepare($tr, 'select u, w, b from cs');
+            $st->execute($tr);
+            $this->assertSame([[$text, $text, $text], [$text, null, $text]], $st->fetchAll(), $charset);
+            $st = $c->prepare($tr, 'select cast(u as varchar(10) character set octets), cast(w as varchar(10) character set octets)
+                from cs where w is not null');
+            $st->execute($tr);
+            $this->assertSame([[$utf8, "\xe9\x80"]], $st->fetchAll(), $charset);     // as stored
+            $st->free();
+            $c->rollback($tr);
+            $c->close();
+        }
+    }
 }

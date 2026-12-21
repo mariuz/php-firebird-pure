@@ -66,9 +66,9 @@ final class EventsTest extends TestCase
 
         // nothing is sent before the commit
         $tr = self::post($poster, 'b', 1, false);
-        $t = microtime(true);
+        $t = hrtime(true) / 1e9;
         self::assertNull($ev->wait(0.3));
-        self::assertGreaterThan(0.25, microtime(true) - $t);
+        self::assertGreaterThan(0.25, hrtime(true) / 1e9 - $t);
         $poster->commit($tr);
         self::assertSame(['b' => 1], $ev->wait(10));
 
@@ -164,10 +164,10 @@ final class EventsTest extends TestCase
         } catch (FirebirdException $e) {
             self::assertStringStartsWith('08', $e->sqlState);
         }
-        $t = microtime(true);
+        $t = hrtime(true) / 1e9;
         $host->setValue($c, $real);
         self::post($c, 'a');
-        self::assertLessThan(5, microtime(true) - $t);
+        self::assertLessThan(5, hrtime(true) / 1e9 - $t);
         $ev = $c->listen(['a']);
         self::post($c, 'a');
         self::assertSame(['a' => 1], $ev->wait(10));

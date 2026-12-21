@@ -409,7 +409,7 @@ final class Statement
                     $wire = 8;
                     break;
                 case Column::SQL_BLOB:
-                    $blr .= "\x09\x00";
+                    $blr .= $c->blobBlr();
                     $kind = self::K_BLOB;
                     $wire = 8;
                     $this->blobCols[] = $i;
@@ -667,7 +667,7 @@ final class Statement
                 continue;
             }
             if ($v instanceof BlobId) {
-                $blr .= "\x09\x00\x07\x00";
+                $blr .= ($target->type === Column::SQL_BLOB ? $target->blobBlr() : "\x09\x00") . "\x07\x00";
                 $values .= $v->id;
                 continue;
             }
@@ -682,7 +682,7 @@ final class Statement
             }
             $len = \strlen($v);
             if ($target->type === Column::SQL_BLOB || $len > 32765) {
-                $blr .= "\x09\x00\x07\x00";
+                $blr .= ($target->type === Column::SQL_BLOB ? $target->blobBlr() : "\x09\x00") . "\x07\x00";
                 $values .= $this->conn->writeBlob($tr, $v);
                 continue;
             }

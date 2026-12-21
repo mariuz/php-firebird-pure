@@ -677,6 +677,24 @@ final class Connection
         return $this->parseStatus($handle, $oid, $buf, null, $arg);
     }
 
+    /**
+     * Read a status vector that stands alone; null when it holds no error.
+     *
+     * @internal
+     */
+    public function readStatus(): ?FirebirdException
+    {
+        try {
+            $this->parseStatus(0, '', '', null, $this->ch->readInt());
+        } catch (FirebirdException $e) {
+            if (!$this->isOpen()) {
+                throw $e;
+            }
+            return $e;
+        }
+        return null;
+    }
+
     /** @return array{0:int,1:string,2:string} */
     private function parseStatus(int $handle, string $oid, string $buf, ?int $firstCode, int $arg): array
     {
@@ -1084,6 +1102,23 @@ final class Connection
     public function prepare(int $tr, string $sql, int $flags = 0): Statement
     {
         return new Statement($this, $tr, $sql, $flags);
+    }
+
+    /**
+     * Prepare a statement to run once for each of many rows, sent together (Firebird 4 and later).
+     *
+     * Options:
+     *  - multiError (bool, default false): go on after a row that fails; the errors are in the result
+     *  - recordCounts (bool, default true): report the number of records each row changed
+     *  - detailedErrors (int, default 64, at most 256): number of failed rows whose error message is kept
+     *  - bufferSize (int, default 268435456, which is also the most): bytes the server may use for the rows,
+     *    and again for the BLOBs. A text parameter takes its full declared length in it.
+     *
+     * @param array<string,mixed> $options
+     */
+    public function batch(int $tr, string $sql, array $options = []): Batch
+    {
+        return new Batch($this, $tr, $sql, $options);
     }
 
     /**

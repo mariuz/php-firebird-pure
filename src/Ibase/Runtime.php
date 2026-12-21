@@ -18,7 +18,7 @@ use FirebirdPure\Statement;
  */
 final class Runtime
 {
-    public const VERSION = '0.1.0';
+    public const VERSION = '0.2.0';
 
     /** PHP date() patterns, like the ibase.dateformat / timeformat / timestampformat settings of php-firebird 6.1.1 */
     public static string $dateFormat = 'Y-m-d';

@@ -38,7 +38,7 @@ final class Column
     public int $type = 0;
     /** BLOB sub type; character set id (low byte) for text; 1 = NUMERIC, 2 = DECIMAL for exact numerics */
     public int $subType = 0;
-    /** Zero or negative: the number of decimal places is -scale */
+    /** Zero or negative: the number of decimal places is -scale. For a text BLOB: its character set id */
     public int $scale = 0;
     /** Length in bytes */
     public int $length = 0;
@@ -47,6 +47,17 @@ final class Column
     public string $relation = '';
     public string $owner = '';
     public string $alias = '';
+
+    /**
+     * blr_blob2 with the sub type and character set of this BLOB. Firebird 6 converts a text BLOB between
+     * the character sets of the connection and the column only when it is described like this.
+     *
+     * @internal
+     */
+    public function blobBlr(): string
+    {
+        return "\x11" . pack('v2', $this->subType & 0xFFFF, $this->subType === 1 ? $this->scale & 0xFF : 0);
+    }
 
     /** The SQL type name as isql would show it, without length. */
     public function typeName(): string

@@ -40,14 +40,14 @@ final class CancelTest extends TestCase
     /** Run LONG and return the exception it ended with, and the seconds it took. */
     private static function runLong(Connection $c, int $tr, int $timeout = 0): array
     {
-        $t = microtime(true);
+        $t = hrtime(true) / 1e9;
         try {
             $st = $c->prepare($tr, self::LONG);
             $st->timeout = $timeout;
             $st->execute($tr);
             $st->fetch();
         } catch (FirebirdException $e) {
-            return [$e, microtime(true) - $t];
+            return [$e, hrtime(true) / 1e9 - $t];
         }
         self::fail('The statement was not stopped');
     }

@@ -1,0 +1,24 @@
+# Changelog
+
+## 0.2.0 (21 December 2026)
+
+New, in the low-level API unless noted:
+
+- **Batches** (`Connection::batch()`, Firebird 4 and later): many rows for one statement in a few round trips.
+- **Services API** (`FirebirdPure\Service`): backup and restore, also to and from files on the client, users, statistics,
+  validation, shutdown and other maintenance. The `ibase_service_*`, `ibase_backup()` and related functions use it.
+- **Events** (`Connection::listen()`), and `ibase_wait_event()`, `ibase_set_event_handler()`, `ibase_free_event_handler()`.
+- **Statement timeouts** (Firebird 4 and later), per statement and per connection, also as an option of `FirebirdPure\PDO`.
+- **Cancelling** a running statement from a signal handler (`Connection::cancel()`).
+
+Fixed:
+
+- **Firebird 6, text BLOBs in a character set other than the connection's.** Writing one failed with "Malformed string" or,
+  without an error, stored the bytes unconverted, so other clients read wrong characters; reading returned them unconverted.
+  This affects all APIs of version 0.1.0 with Firebird 6 snapshots. Text written like that needs to be written again.
+  Firebird 3, 4 and 5 are not affected.
+
+## 0.1.0 (21 December 2026)
+
+First version: the wire protocol (versions 13 to 20), a PDO-style API, an ibase-style API and a benchmark against
+`pdo_firebird` and php-firebird.

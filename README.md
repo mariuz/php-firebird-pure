@@ -272,6 +272,36 @@ Each method waits for the end and throws when the server reports an error. `back
 that gets the output while the work goes on. `start()` and `output()` run the actions that have no method of their own
 (nbackup, trace, limbo transactions, user mapping); these were not tested.
 
+**Batches** (Firebird 4 and later). One statement for many rows, sent together and run in one go:
+
+```php
+$b = $c->batch($tr, 'insert into t (id, name, photo) values (?, ?, ?)');
+foreach ($rows as $row) {
+    $b->add($row);                                 // collected, and sent in chunks of about 256 KB
+}
+$r = $b->execute($tr);                             // runs them all; then the batch can be filled again
+$r->affectedRows();  $r->counts;                   // records changed: in total, by each row
+$b->close();
+```
+
+It takes `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `EXECUTE PROCEDURE` and, from Firebird 5, `EXECUTE BLOCK`, with at least one
+parameter. Statements that return values (`RETURNING`, output parameters) are refused.
+Inserting 5,000 rows with 9 parameters was 3 to 6 times as fast as one execute per row, see [Benchmark](#benchmark). Things to know:
+
+- At the first row that fails, the server stops and `execute()` throws a `BatchException`, with the row number in `->row`. The
+  rows before it stay done in the transaction: roll back if you want none of them.
+- With `['multiError' => true]` as the third argument of `batch()` the other rows are run too, nothing is thrown for them, and
+  `$r->errors` has the error of each failed row. **Check it.** Messages are kept for the first 64 (`detailedErrors`, up to 256).
+- On Firebird 4 and 5 a value the server cannot convert (`'abc'` for an integer, 31 February) is not reported by row: with or
+  without `multiError`, `execute()` throws a plain `FirebirdException` without the row number, and no later row is run.
+- `add()` refuses text that is too long and invalid UTF-8. It has to: after the first row of a batch, Firebird 4 and 5 store
+  both without an error (a `VARCHAR(5)` then holds 7 characters), and Firebird 6 stores invalid UTF-8 in text BLOBs. For the
+  other multi-byte character sets (`SJIS_0208`, `GB18030`, ...) and BLOBs passed as a `BlobId` the driver cannot check this.
+- The server keeps at most 256 MB of rows until `execute()`, counting each text parameter with its full declared length,
+  and as much again for BLOBs. Beyond that you get GDS code 335545198; execute in portions.
+
+There is no batch method in the PDO and ibase APIs.
+
 The protocol version is the highest one both sides know; `maxProtocol` (13 to 20) limits it.
 
 ## What is implemented in the protocol
@@ -283,6 +313,7 @@ The protocol version is the highest one both sides know; `maxProtocol` (13 to 20
 - Scrollable cursors (protocol 18), BLOBs sent along with the rows (protocol 19), prepare flags (protocol 20).
 - Attach, create and drop a database; ping; database information.
 - Event notifications, cancel requests, statement timeouts (protocol 16).
+- Batches (protocols 16 and 17), with BLOBs.
 - The services API, also with backup data sent to and from the client.
 - Transactions with any transaction parameter block; commit and rollback, also retaining.
 - Prepare, execute, fetch in batches, row counts, `RETURNING`, procedures. Requests are sent together where the
@@ -295,7 +326,7 @@ The protocol version is the highest one both sides know; `maxProtocol` (13 to 20
 ## What is not implemented
 
 - Firebird 2.5 and older (protocol below 13), Legacy_Auth, Win_Sspi and other authentication plugins.
-- `ARRAY` columns. The batch API of Firebird 4. Idle timeouts (`setIdleTimeout`; not tested as SQL either).
+- `ARRAY` columns. Idle timeouts (`setIdleTimeout`; not tested as SQL either).
 - Transactions over several databases (two-phase commit).
 - Embedded and local (non-TCP) connections. Database encryption key callbacks.
 - Persistent connections and connection pooling.
@@ -325,7 +356,7 @@ The image has PHP with `pdo_firebird` and php-firebird 6.1.1, so the comparison 
 extensions those tests are skipped and the rest still runs. Against another server set `FB_HOST`, `FB_PORT`,
 `FB_USER`, `FB_PASSWORD` and `FB_DIR` (a directory on the server where databases may be created).
 
-Result on 21 December 2026, after the services API was added: the 101 tests pass with PHP 8.6.1 against
+Result on 21 December 2026, for version 0.2.0: the 114 tests pass with PHP 8.6.1 against
 Firebird 3.0.14, 4.0.7, 5.0.4 and 6.0.0.2610, and with PHP 8.1.34 against Firebird 5.0.4. The cancel tests need `ext-pcntl`
 (the test image has it); they stop a running statement from a `SIGALRM` handler, with and without compression.
 
@@ -379,6 +410,17 @@ drivers), PHP 8.6.1 without JIT, client and server in Docker containers on one h
 | Write a 10 MB BLOB, commit | 4,571 | 3,106 | 3,186 | 3,132 | 13,825 |
 | Read a 10 MB BLOB | 94.3 | 96.4 | 117 | 109 | 350 |
 | Fetch 10,000 rows of `INT128`, `DECFLOAT(34)`, `TIMESTAMP WITH TIME ZONE` | 29.8 | 40.2 | 64.5 | 61.9 | 98.2 |
+
+Batches (`Connection::batch()`) are not in that table, since the extensions have no such thing. `benchmark/batch.php` compares
+them with one execute per row, for 5,000 rows with 9 parameters and a commit. Median of 7 runs in milliseconds, 21 December 2026,
+all with PHP 8.6.1, one server at a time, on the same busy machine. Single runs
+differ by up to five times, and in an earlier round the batches were only 3 to 4 times as fast as single executes:
+
+| Server | pure, batch | pure, one execute per row | pdo_firebird, one execute per row |
+|---|---:|---:|---:|
+| Firebird 4.0.7 | 285 | 1,353 | 2,059 |
+| Firebird 5.0.4 | 270 | 1,441 | 2,295 |
+| Firebird 6.0.0.2610 | 357 | 2,106 | 2,509 |
 
 How to read it:
 
