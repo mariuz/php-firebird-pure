@@ -79,6 +79,14 @@ final class IbaseTest extends TestCase
         self::assertSame([0], $out['after rollback']);
         self::assertSame([1], $out['after commit']);
         self::assertSame('ev_b', $out['wait event']);
+        self::assertSame(['handle', true], [$out['service attach'], $out['service detach']]);
+        self::assertStringContainsString('gbak:', $out['backup']);
+        self::assertStringContainsString('gbak:', $out['restore']);
+        self::assertSame([true, true, [4321, 0]], $out['maintain']);
+        self::assertSame('First', $out['add user'][1]['first_name']);
+        self::assertSame('Second', $out['modify user'][1]['first_name']);
+        self::assertSame([true, null], $out['delete user']);
+        self::assertFalse($out['backup error']);
         self::assertSame('handle', $out['set event handler']);
         self::assertSame(['ev_c'], $out['event handler calls']);
         self::assertTrue($out['free event handler']);

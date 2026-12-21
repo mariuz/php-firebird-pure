@@ -131,9 +131,9 @@ differences listed below. Implemented and compared:
 - `ibase_field_info()` names `INT128` and `NUMERIC(38,x)` columns by their type; php-firebird 6.1.1 calls them `VARCHAR`.
 - Against a Firebird 6 server, php-firebird with a Firebird 5 client library prints object names in messages
   with doubled quotes (`""T""`); this library prints `"T"`.
-- **Not implemented; these warn and return `false`:** `ibase_name_result`, `ibase_query_affected_rows`, the service
-  functions (`ibase_service_attach`, `ibase_service_detach`, `ibase_backup`, `ibase_restore`, `ibase_maintain_db`,
-  `ibase_db_info`, `ibase_server_info`) and user management (`ibase_add_user`, `ibase_modify_user`, `ibase_delete_user`).
+- `ibase_restore()` takes the backup file first and the database second, as documented. php-firebird 6.1.1 mixes the two
+  up: there a restore only works with the arguments swapped, so code written that way has to change.
+- **Not implemented; these warn and return `false`:** `ibase_name_result` and `ibase_query_affected_rows`.
 - Handlers set with `ibase_set_event_handler()` run when the script next calls an `ibase_*` function, not in the
   background. A handler that returns `false` is removed. (php-firebird 6.1.1 with PHP 8.6 crashed here when it called a
   handler, so handlers could not be compared.) `ibase_wait_event()` works as in php-firebird.
@@ -254,6 +254,24 @@ open that port. As with the Firebird client library, this second connection is n
 clear text. When that connection fails, `listen()` throws and the main connection stays usable; on a heavily loaded server it
 can, rarely, hang until the server gives up waiting (3 of about 2,500 failures in a stress test), so set `timeout`.
 
+**Services.** `FirebirdPure\Service` is the services API, for administrators mostly:
+
+```php
+$s = new FirebirdPure\Service(['host' => 'db1', 'user' => 'SYSDBA', 'password' => '...']);
+$s->backup('/data/shop.fdb', '/backup/shop.fbk');              // both files on the server
+$s->restore('/backup/shop.fbk', '/data/copy.fdb');             // Service::RES_REPLACE overwrites a database
+$s->backupTo('/data/shop.fdb', '/home/me/shop.fbk');           // the backup file on this computer,
+$s->restoreFrom('/home/me/shop.fbk', '/data/copy.fdb');        // or an open PHP stream
+$s->addUser('ANN', $password, 'Ann');  $s->modifyUser(...);  $s->deleteUser('ANN');  $s->users();
+$s->statistics('/data/shop.fdb');                              // gstat; also validateOnline(), repair(), sweep()
+$s->shutdown('/data/shop.fdb');  $s->online('/data/shop.fdb'); // also sweep interval, page buffers, read-only, ...
+$s->serverVersion();  $s->databases();  $s->log();
+```
+
+Each method waits for the end and throws when the server reports an error. `backup()`, `restore()` and `log()` take a callback
+that gets the output while the work goes on. `start()` and `output()` run the actions that have no method of their own
+(nbackup, trace, limbo transactions, user mapping); these were not tested.
+
 The protocol version is the highest one both sides know; `maxProtocol` (13 to 20) limits it.
 
 ## What is implemented in the protocol
@@ -265,6 +283,7 @@ The protocol version is the highest one both sides know; `maxProtocol` (13 to 20
 - Scrollable cursors (protocol 18), BLOBs sent along with the rows (protocol 19), prepare flags (protocol 20).
 - Attach, create and drop a database; ping; database information.
 - Event notifications, cancel requests, statement timeouts (protocol 16).
+- The services API, also with backup data sent to and from the client.
 - Transactions with any transaction parameter block; commit and rollback, also retaining.
 - Prepare, execute, fetch in batches, row counts, `RETURNING`, procedures. Requests are sent together where the
   protocol allows it (allocate + prepare, execute + fetch), so most calls cost one round trip.
@@ -276,7 +295,6 @@ The protocol version is the highest one both sides know; `maxProtocol` (13 to 20
 ## What is not implemented
 
 - Firebird 2.5 and older (protocol below 13), Legacy_Auth, Win_Sspi and other authentication plugins.
-- The services API (backup, restore, users, statistics).
 - `ARRAY` columns. The batch API of Firebird 4. Idle timeouts (`setIdleTimeout`; not tested as SQL either).
 - Transactions over several databases (two-phase commit).
 - Embedded and local (non-TCP) connections. Database encryption key callbacks.
@@ -307,7 +325,7 @@ The image has PHP with `pdo_firebird` and php-firebird 6.1.1, so the comparison 
 extensions those tests are skipped and the rest still runs. Against another server set `FB_HOST`, `FB_PORT`,
 `FB_USER`, `FB_PASSWORD` and `FB_DIR` (a directory on the server where databases may be created).
 
-Result on 21 December 2026, after events were added: the 88 tests pass with PHP 8.6.1 against
+Result on 21 December 2026, after the services API was added: the 101 tests pass with PHP 8.6.1 against
 Firebird 3.0.14, 4.0.7, 5.0.4 and 6.0.0.2610, and with PHP 8.1.34 against Firebird 5.0.4. The cancel tests need `ext-pcntl`
 (the test image has it); they stop a running statement from a `SIGALRM` handler, with and without compression.
 

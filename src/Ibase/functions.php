@@ -4,6 +4,7 @@
 
 use FirebirdPure\Ibase\EventHandler;
 use FirebirdPure\Ibase\Runtime as R;
+use FirebirdPure\Service;
 
 function ibase_connect(?string $database = null, ?string $username = null, ?string $password = null, ?string $charset = null, mixed $buffers = null, mixed $dialect = null, ?string $role = null, mixed $sync = null): mixed
 {
@@ -196,64 +197,56 @@ function ibase_query_affected_rows(mixed ...$args): bool
     return R::notImplemented('ibase_query_affected_rows');
 }
 
-/** Not implemented: warns and returns false. */
-function ibase_add_user(mixed ...$args): bool
+function ibase_add_user(mixed $service_handle, string $user_name, #[\SensitiveParameter] string $password, ?string $first_name = null, ?string $middle_name = null, ?string $last_name = null): bool
 {
-    return R::notImplemented('ibase_add_user');
+    return R::user('ibase_add_user', 4, $service_handle, $user_name, $password, $first_name, $middle_name, $last_name);
 }
 
-/** Not implemented: warns and returns false. */
-function ibase_modify_user(mixed ...$args): bool
+function ibase_modify_user(mixed $service_handle, string $user_name, #[\SensitiveParameter] string $password, ?string $first_name = null, ?string $middle_name = null, ?string $last_name = null): bool
 {
-    return R::notImplemented('ibase_modify_user');
+    return R::user('ibase_modify_user', 6, $service_handle, $user_name, $password, $first_name, $middle_name, $last_name);
 }
 
-/** Not implemented: warns and returns false. */
-function ibase_delete_user(mixed ...$args): bool
+function ibase_delete_user(mixed $service_handle, string $user_name): bool
 {
-    return R::notImplemented('ibase_delete_user');
+    return R::user('ibase_delete_user', 5, $service_handle, $user_name);
 }
 
-/** Not implemented: warns and returns false. */
-function ibase_service_attach(mixed ...$args): bool
+function ibase_service_attach(?string $host = null, ?string $dba_username = null, #[\SensitiveParameter] ?string $dba_password = null): Service|false
 {
-    return R::notImplemented('ibase_service_attach');
+    return R::serviceAttach($host, $dba_username, $dba_password);
 }
 
-/** Not implemented: warns and returns false. */
-function ibase_service_detach(mixed ...$args): bool
+function ibase_service_detach(mixed $service_handle): bool
 {
-    return R::notImplemented('ibase_service_detach');
+    return R::serviceDetach($service_handle);
 }
 
-/** Not implemented: warns and returns false. */
-function ibase_backup(mixed ...$args): bool
+/** Starts a backup and returns true at once; with $verbose, waits for the end and returns the report. */
+function ibase_backup(mixed $service_handle, string $source_db, string $dest_file, int $options = 0, bool $verbose = false): string|bool
 {
-    return R::notImplemented('ibase_backup');
+    return R::backupRestore('ibase_backup', 1, $service_handle, $source_db, $dest_file, $options, $verbose);
 }
 
-/** Not implemented: warns and returns false. */
-function ibase_restore(mixed ...$args): bool
+/** Starts a restore and returns true at once; with $verbose, waits for the end and returns the report. */
+function ibase_restore(mixed $service_handle, string $source_file, string $dest_db, int $options = 0, bool $verbose = false): string|bool
 {
-    return R::notImplemented('ibase_restore');
+    return R::backupRestore('ibase_restore', 2, $service_handle, $source_file, $dest_db, $options, $verbose);
 }
 
-/** Not implemented: warns and returns false. */
-function ibase_maintain_db(mixed ...$args): bool
+function ibase_maintain_db(mixed $service_handle, string $db, int $action, int $argument = 0): bool
 {
-    return R::notImplemented('ibase_maintain_db');
+    return R::maintainDb($service_handle, $db, $action, $argument);
 }
 
-/** Not implemented: warns and returns false. */
-function ibase_db_info(mixed ...$args): bool
+function ibase_db_info(mixed $service_handle, string $db, int $action, int $argument = 0): string|bool
 {
-    return R::notImplemented('ibase_db_info');
+    return R::dbInfo($service_handle, $db, $action, $argument);
 }
 
-/** Not implemented: warns and returns false. */
-function ibase_server_info(mixed ...$args): bool
+function ibase_server_info(mixed $service_handle, int $action): string|array|bool
 {
-    return R::notImplemented('ibase_server_info');
+    return R::serverInfo($service_handle, $action);
 }
 
 /**
@@ -491,82 +484,80 @@ function fbird_query_affected_rows(mixed ...$args): bool
     return R::notImplemented('ibase_query_affected_rows');
 }
 
-/** Not implemented: warns and returns false. */
-function fbird_add_user(mixed ...$args): bool
+function fbird_add_user(mixed $service_handle, string $user_name, #[\SensitiveParameter] string $password, ?string $first_name = null, ?string $middle_name = null, ?string $last_name = null): bool
 {
-    return R::notImplemented('ibase_add_user');
+    return R::user('ibase_add_user', 4, $service_handle, $user_name, $password, $first_name, $middle_name, $last_name);
 }
 
-/** Not implemented: warns and returns false. */
-function fbird_modify_user(mixed ...$args): bool
+function fbird_modify_user(mixed $service_handle, string $user_name, #[\SensitiveParameter] string $password, ?string $first_name = null, ?string $middle_name = null, ?string $last_name = null): bool
 {
-    return R::notImplemented('ibase_modify_user');
+    return R::user('ibase_modify_user', 6, $service_handle, $user_name, $password, $first_name, $middle_name, $last_name);
 }
 
-/** Not implemented: warns and returns false. */
-function fbird_delete_user(mixed ...$args): bool
+function fbird_delete_user(mixed $service_handle, string $user_name): bool
 {
-    return R::notImplemented('ibase_delete_user');
+    return R::user('ibase_delete_user', 5, $service_handle, $user_name);
 }
 
-/** Not implemented: warns and returns false. */
-function fbird_service_attach(mixed ...$args): bool
+function fbird_service_attach(?string $host = null, ?string $dba_username = null, #[\SensitiveParameter] ?string $dba_password = null): Service|false
 {
-    return R::notImplemented('ibase_service_attach');
+    return R::serviceAttach($host, $dba_username, $dba_password);
 }
 
-/** Not implemented: warns and returns false. */
-function fbird_service_detach(mixed ...$args): bool
+function fbird_service_detach(mixed $service_handle): bool
 {
-    return R::notImplemented('ibase_service_detach');
+    return R::serviceDetach($service_handle);
 }
 
-/** Not implemented: warns and returns false. */
-function fbird_backup(mixed ...$args): bool
+/** Starts a backup and returns true at once; with $verbose, waits for the end and returns the report. */
+function fbird_backup(mixed $service_handle, string $source_db, string $dest_file, int $options = 0, bool $verbose = false): string|bool
 {
-    return R::notImplemented('ibase_backup');
+    return R::backupRestore('ibase_backup', 1, $service_handle, $source_db, $dest_file, $options, $verbose);
 }
 
-/** Not implemented: warns and returns false. */
-function fbird_restore(mixed ...$args): bool
+/** Starts a restore and returns true at once; with $verbose, waits for the end and returns the report. */
+function fbird_restore(mixed $service_handle, string $source_file, string $dest_db, int $options = 0, bool $verbose = false): string|bool
 {
-    return R::notImplemented('ibase_restore');
+    return R::backupRestore('ibase_restore', 2, $service_handle, $source_file, $dest_db, $options, $verbose);
 }
 
-/** Not implemented: warns and returns false. */
-function fbird_maintain_db(mixed ...$args): bool
+function fbird_maintain_db(mixed $service_handle, string $db, int $action, int $argument = 0): bool
 {
-    return R::notImplemented('ibase_maintain_db');
+    return R::maintainDb($service_handle, $db, $action, $argument);
 }
 
-/** Not implemented: warns and returns false. */
-function fbird_db_info(mixed ...$args): bool
+function fbird_db_info(mixed $service_handle, string $db, int $action, int $argument = 0): string|bool
 {
-    return R::notImplemented('ibase_db_info');
+    return R::dbInfo($service_handle, $db, $action, $argument);
 }
 
-/** Not implemented: warns and returns false. */
-function fbird_server_info(mixed ...$args): bool
+function fbird_server_info(mixed $service_handle, int $action): string|array|bool
 {
-    return R::notImplemented('ibase_server_info');
+    return R::serverInfo($service_handle, $action);
 }
 
-/** Not implemented: warns and returns false. */
-function fbird_wait_event(mixed ...$args): bool
+/**
+ * ibase_wait_event([link,] event1, ...): waits until one of the events is posted (and committed) and returns its name.
+ * Posts made before the call are not counted.
+ */
+function fbird_wait_event(mixed ...$args): string|false
 {
-    return R::notImplemented('ibase_wait_event');
+    return R::waitEvent($args);
 }
 
-/** Not implemented: warns and returns false. */
-function fbird_set_event_handler(mixed ...$args): bool
+/**
+ * ibase_set_event_handler([link,] callback, event1, ...): calls callback(name, link) for each posted event; it stops
+ * when the callback returns false. Notifications are read when the script calls an ibase_* function (and in
+ * ibase_wait_event()), as PHP code cannot run in the background.
+ */
+function fbird_set_event_handler(mixed ...$args): EventHandler|false
 {
-    return R::notImplemented('ibase_set_event_handler');
+    return R::setEventHandler($args);
 }
 
-/** Not implemented: warns and returns false. */
-function fbird_free_event_handler(mixed ...$args): bool
+function fbird_free_event_handler(mixed $event): bool
 {
-    return R::notImplemented('ibase_free_event_handler');
+    return R::freeEventHandler($event);
 }
 
 /** There is no client library: this is the version of firebird-pure. */

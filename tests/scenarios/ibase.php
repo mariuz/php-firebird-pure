@@ -292,6 +292,61 @@ $out['close'] = ibase_close($db);
 $db = ibase_pconnect($database, $user, $password, 'UTF8');
 $out['pconnect'] = [$handle($db), ibase_fetch_row(ibase_query($db, 'select 1 from rdb$database'))];
 ibase_commit($db);
+
+// services; the calls without output return before the work is done, so each gets a connection and a moment
+[$host, $path] = explode(':', $database, 2);
+$attach = static fn () => ibase_service_attach($host, $user, $password);
+$mask = static fn ($text) => is_string($text) ? preg_replace(['~/\S+\.f(db|bk)~', '/\{[0-9A-F-]+\}/', '/\d+/'], ['FILE', 'GUID', 'N'], $text) : $text;
+$svc = $attach();
+$out['service attach'] = $handle($svc);
+$out['server version'] = ibase_server_info($svc, IBASE_SVC_SERVER_VERSION);
+$out['server implementation'] = ibase_server_info($svc, IBASE_SVC_IMPLEMENTATION);
+$out['server env'] = array_map(static fn ($i) => ibase_server_info($svc, $i), [IBASE_SVC_GET_ENV, IBASE_SVC_GET_ENV_LOCK, IBASE_SVC_GET_ENV_MSG, IBASE_SVC_USER_DBPATH]);
+$info = ibase_server_info($svc, IBASE_SVC_SVR_DB_INFO);
+$out['server databases'] = [array_slice(array_keys($info), 0, 3), in_array($path, $info, true)];
+// SYSDBA only: other tests may add users at the same time
+$out['server users'] = array_values(array_filter(ibase_server_info($svc, IBASE_SVC_GET_USERS), static fn ($u) => $u['user_name'] === 'SYSDBA'));
+$out['db info header'] = $mask(ibase_db_info($svc, $path, IBASE_STS_HDR_PAGES));
+$out['db info bad option'] = ibase_db_info($svc, $path, 3);
+$out['maintain bad option'] = ibase_maintain_db($svc, $path, 3);
+$out['service detach'] = ibase_service_detach($svc);
+ibase_close($db);
+
+$newUser = 'IBT' . strtoupper(bin2hex(random_bytes(5)));
+$userRow = static function () use ($attach, $newUser) {
+    usleep(500000);
+    $svc = $attach();
+    foreach (ibase_server_info($svc, IBASE_SVC_GET_USERS) as $u) {
+        if ($u['user_name'] === $newUser) {
+            return array_diff_key($u, ['user_name' => 1]);
+        }
+    }
+    return null;
+};
+$out['add user'] = [ibase_add_user($attach(), $newUser, bin2hex(random_bytes(6)), 'First', null, 'Last'), $userRow()];
+$out['modify user'] = [ibase_modify_user($attach(), $newUser, bin2hex(random_bytes(6)), 'Second'), $userRow()];
+$out['delete user'] = [ibase_delete_user($attach(), $newUser), $userRow()];
+
+$out['maintain'] = [ibase_maintain_db($attach(), $path, IBASE_PRP_SWEEP_INTERVAL, 4321)];
+usleep(500000);
+$out['maintain'][] = ibase_maintain_db($attach(), $path, IBASE_PRP_WRITE_MODE, IBASE_PRP_WM_ASYNC);
+usleep(500000);
+$db = ibase_connect($database, $user, $password, 'UTF8');
+$out['maintain'][] = ibase_fetch_row(ibase_query($db, 'select mon$sweep_interval, mon$forced_writes from mon$database'));
+ibase_close($db);
+
+$svc = $attach();
+$out['backup'] = $mask(ibase_backup($svc, $path, "$path.fbk", 0, true));
+// php-firebird 6.1.1 mixes up the two paths, so there it takes the wrong order to restore anything
+$files = extension_loaded('interbase') ? ["$path.r.fdb", "$path.fbk"] : ["$path.fbk", "$path.r.fdb"];
+$out['restore'] = $mask(ibase_restore($svc, $files[0], $files[1], IBASE_RES_CREATE, true));
+$db = ibase_connect($host . ':' . "$path.r.fdb", $user, $password, 'UTF8');
+$out['restored'] = ibase_fetch_row(ibase_query($db, 'select count(*) from t'));
+ibase_drop_db($db);
+$out['backup error'] = ibase_backup($svc, "$path.missing", "$path.fbk", 0, true);
+$out['warnings'] = str_replace($path, 'FILE', $out['warnings']);
+
+$db = ibase_connect($database, $user, $password, 'UTF8');
 $out['drop db'] = ibase_drop_db($db);
 
 echo json_encode($out, JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR | JSON_PRETTY_PRINT), "\n";

@@ -9,6 +9,7 @@ use FirebirdPure\Column;
 use FirebirdPure\Connection;
 use FirebirdPure\Dsn;
 use FirebirdPure\FirebirdException;
+use FirebirdPure\Service;
 use FirebirdPure\Statement;
 
 /**
@@ -836,6 +837,150 @@ final class Runtime
         } finally {
             self::$dispatching = false;
         }
+    }
+
+    // ------------------------------------------------------------------ services
+
+    public static function serviceAttach(?string $host, ?string $user, #[\SensitiveParameter] ?string $password): Service|false
+    {
+        self::reset();
+        $user ??= self::$defaultUser ?? (ini_get('ibase.default_user') ?: (getenv('ISC_USER') ?: ''));
+        $password ??= self::$defaultPassword ?? (ini_get('ibase.default_password') ?: (getenv('ISC_PASSWORD') ?: ''));
+        try {
+            return new Service(['user' => $user, 'password' => $password]
+                + Dsn::parseDatabase(($host ?? '') === '' ? 'service_mgr' : $host . ':service_mgr') + self::$connectionOptions);
+        } catch (\Throwable $e) {
+            return self::fail('ibase_service_attach', $e);
+        }
+    }
+
+    private static function service(string $fn, mixed $service): Service
+    {
+        if (!$service instanceof Service || !$service->isOpen()) {
+            throw new \TypeError("$fn(): supplied resource is not a valid Interbase service manager handle resource");
+        }
+        return $service;
+    }
+
+    public static function serviceDetach(mixed $service): bool
+    {
+        self::reset();
+        self::service('ibase_service_detach', $service)->close();
+        return true;
+    }
+
+    /** Run $do with the service; like php-firebird, close the service when it fails. */
+    private static function withService(string $fn, mixed $service, callable $do): mixed
+    {
+        self::reset();
+        $s = self::service($fn, $service);
+        try {
+            return $do($s);
+        } catch (FirebirdException $e) {
+            $s->close();
+            return self::fail($fn, $e);
+        }
+    }
+
+    /** The output of the running action; php-firebird ends each line with a space. Without output: true. */
+    private static function serviceOutput(Service $s): string|bool
+    {
+        $text = '';
+        foreach ($s->output() as $part) {
+            $text .= $part;
+        }
+        return $text === '' ? true : str_replace("\n", " \n", $text);
+    }
+
+    public static function user(string $fn, int $action, mixed $service, string $user, #[\SensitiveParameter] ?string $password = null, ?string $first = null, ?string $middle = null, ?string $last = null): bool
+    {
+        return self::withService($fn, $service, static function (Service $s) use ($action, $user, $password, $first, $middle, $last): bool {
+            $s->start($action, Service::userArguments($user, $password, $first, $middle, $last));
+            return true;
+        });
+    }
+
+    public static function backupRestore(string $fn, int $action, mixed $service, string $source, string $target, int $options, bool $verbose): string|bool
+    {
+        // php-firebird 6.1.1 mixes the two up for a restore, and then cannot find the backup file
+        [$db, $file] = $action === 1 ? [$source, $target] : [$target, $source];
+        return self::withService($fn, $service, static function (Service $s) use ($action, $db, $file, $options, $verbose): string|bool {
+            $s->start($action, Service::text(106, $db) . Service::text(5, $file) . Service::int(108, $options) . ($verbose ? "\x6b" : ''));
+            return $verbose ? self::serviceOutput($s) : true;
+        });
+    }
+
+    public static function maintainDb(mixed $service, string $db, int $action, int $argument): bool
+    {
+        $svc = 8; // properties
+        if (\in_array($action, [1, 2, 4, 16, 32, 64], true)) { // IBASE_RPR_*
+            $svc = 3; // repair
+            $arg = Service::int(108, $argument | $action);
+        } elseif ($action === 256 || $action === 512) { // IBASE_PRP_ACTIVATE, IBASE_PRP_DB_ONLINE
+            $arg = Service::int(108, $argument | $action);
+        } elseif (\in_array($action, [5, 6, 7, 9, 10, 14], true)) {
+            // page buffers, sweep interval, shutdown, deny attachments, deny transactions, dialect
+            $arg = Service::int($action, $argument);
+        } elseif (\in_array($action, [11, 12, 13], true)) { // reserve space, write mode, access mode
+            $arg = \chr($action) . \chr($argument & 0xFF);
+        } else {
+            return self::unknownOption('ibase_maintain_db', $service, $action);
+        }
+        return self::withService('ibase_maintain_db', $service, static function (Service $s) use ($svc, $db, $arg): bool {
+            $s->start($svc, Service::text(106, $db) . $arg);
+            return true;
+        });
+    }
+
+    public static function dbInfo(mixed $service, string $db, int $action, int $argument): string|bool
+    {
+        if (!\in_array($action, [1, 2, 4, 8, 16], true)) {
+            return self::unknownOption('ibase_db_info', $service, $action);
+        }
+        return self::withService('ibase_db_info', $service, static function (Service $s) use ($db, $action, $argument): string|bool {
+            $s->start(11, Service::text(106, $db) . Service::int(108, $argument | $action));
+            return self::serviceOutput($s);
+        });
+    }
+
+    /** @return false */
+    private static function unknownOption(string $fn, mixed $service, int $action): bool
+    {
+        self::reset();
+        self::service($fn, $service);
+        self::$errmsg = "Unrecognised option ($action)";
+        self::$errcode = -999;
+        trigger_error($fn . '(): ' . self::$errmsg, E_USER_WARNING);
+        return false;
+    }
+
+    public static function serverInfo(mixed $service, int $action): string|array|bool
+    {
+        return self::withService('ibase_server_info', $service, static function (Service $s) use ($action): string|array|bool {
+            // IBASE_SVC_SERVER_VERSION, _IMPLEMENTATION, _USER_DBPATH, _GET_ENV, _GET_ENV_LOCK, _GET_ENV_MSG
+            if (\in_array($action, [55, 56, 58, 59, 60, 61], true)) {
+                return $s->infoText($action);
+            }
+            if ($action === 50) { // IBASE_SVC_SVR_DB_INFO
+                $d = $s->databases();
+                return array_merge(['attachments' => $d['attachments'], 'databases' => $d['databases']], $d['names']);
+            }
+            if ($action === 68) { // IBASE_SVC_GET_USERS
+                $names = [7 => 'user_name', 10 => 'first_name', 11 => 'middle_name', 12 => 'last_name', 5 => 'user_id', 6 => 'group_id'];
+                $out = [];
+                foreach ($s->rawUsers(7) as $u) {
+                    $row = [];
+                    foreach ($u as $tag => $v) {
+                        if (isset($names[$tag])) {
+                            $row[$names[$tag]] = $v;
+                        }
+                    }
+                    $out[] = $row;
+                }
+                return $out;
+            }
+            return false;
+        });
     }
 
     // ------------------------------------------------------------------ not implemented

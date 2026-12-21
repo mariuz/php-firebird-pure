@@ -370,6 +370,7 @@ th { color: var(--ink2); font-weight: 600; }
 <h1>firebird-pure benchmark</h1>
 <p class="sub">Release <strong><?= h($latest) ?></strong><?php if (!empty($meta['date'])): ?>, measured <?= h(substr((string) $meta['date'], 0, 10)) ?><?php endif; ?><?php if (!empty($meta['commit'])): ?>, commit <a href="https://github.com/mariuz/php-firebird-pure/commit/<?= h((string) $meta['commit']) ?>"><code><?= h(substr((string) $meta['commit'], 0, 7)) ?></code></a><?php endif; ?>.
 <?php if ($anyRun): ?>PHP <?= h((string) $anyRun['php']) ?>, <?= h((string) ($anyRun['machine']['cpu'] ?? '')) ?>, <?= (int) ($anyRun['machine']['cores'] ?? 0) ?> cores<?= !empty($meta['runner']) ? ', ' . h((string) $meta['runner']) : '' ?>.<?php endif; ?>
+
 <?= count($versions) ?> release<?= count($versions) === 1 ? '' : 's' ?> measured.</p>
 
 <div class="tiles">

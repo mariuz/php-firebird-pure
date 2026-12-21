@@ -53,6 +53,10 @@ final class Connection
     private const OP_EVENT = 52;
     private const OP_CONNECT_REQUEST = 53;
     private const OP_ABORT_AUX_CONNECTION = 95;
+    private const OP_SERVICE_ATTACH = 82;
+    private const OP_SERVICE_DETACH = 83;
+    private const OP_SERVICE_INFO = 84;
+    private const OP_SERVICE_START = 85;
     private const OP_EXIT = 2;
     private const OP_DISCONNECT = 6;
 
@@ -136,6 +140,8 @@ final class Connection
      */
     public array $eventNotices = [];
 
+    /** true: attached to the service manager instead of a database, see Service */
+    private bool $service = false;
     private int $dbHandle = -1;
     /** @var array{0:Srp,1:string,2:string}|null SRP state, login and password, when the login is finished during op_attach */
     private ?array $attachAuth = null;
@@ -221,6 +227,11 @@ final class Connection
             // checked before anything but the login has been sent
             if ($this->cryptPlugin === null && ($forcePlugin !== null || ($options['wireCrypt'] ?? null) === 'required')) {
                 throw new FirebirdException('Wire encryption was required, but the server does not offer it', [335545064], -902, '28000');
+            }
+            if (!empty($options['service'])) {
+                $this->service = true;
+                $this->attachService($database, $user, $authData, (string) ($options['role'] ?? ''));
+                return;
             }
             $this->attach($database, $user, $authData, $options);
             if (!empty($options['statementTimeout'])) {
@@ -471,6 +482,36 @@ final class Connection
         }
         $this->ch->write(pack('N2', $create ? self::OP_CREATE : self::OP_ATTACH, 0)
             . self::xdrBytes($database) . self::xdrBytes($dpb));
+        $this->finishAttach();
+    }
+
+    private function attachService(string $name, string $user, ?string $authData, string $role): void
+    {
+        // version 3 has 4-byte lengths, needed for the public key; the usual one starts with its version twice
+        $wide = $this->attachAuth !== null;
+        $item = static function (int $k, string $v) use ($wide): string {
+            if (!$wide && \strlen($v) > 255) {
+                throw new \InvalidArgumentException('A connection parameter is longer than 255 bytes');
+            }
+            return \chr($k) . ($wide ? pack('V', \strlen($v)) : \chr(\strlen($v))) . $v;
+        };
+        // user name, process id, process name, "text is UTF-8", role, login data, plugin name and list
+        $spb = ($wide ? "\x03" : "\x02\x02") . $item(self::DPB_USER_NAME, $user)
+            . $item(110, pack('V', getmypid() ?: 0))
+            . $item(112, substr((string) ($_SERVER['argv'][0] ?? \PHP_SAPI), -255))
+            . $item(118, '')
+            . ($role !== '' ? $item(self::DPB_SQL_ROLE_NAME, $role) : '')
+            . ($authData !== null ? $item(111, $authData) : '');
+        if ($wide) {
+            $spb .= $item(116, $this->authPlugin) . $item(117, 'Srp256,Srp');
+        }
+        $this->ch->write(pack('N2', self::OP_SERVICE_ATTACH, 0) . self::xdrBytes($name) . self::xdrBytes($spb));
+        $this->finishAttach();
+    }
+
+    /** Finish the login, when it goes on during the attach, and read the handle. */
+    private function finishAttach(): void
+    {
         if ($this->attachAuth !== null) {
             [$srp, $login, $password] = $this->attachAuth;
             $this->attachAuth = null;
@@ -772,7 +813,7 @@ final class Connection
             $h = $this->dbHandle;
             $this->dbHandle = -1;
             try {
-                $this->ch->write(pack('N2', self::OP_DETACH, $h));
+                $this->ch->write(pack('N2', $this->service ? self::OP_SERVICE_DETACH : self::OP_DETACH, $h));
                 $this->response();
             } catch (FirebirdException $e) {
             }
@@ -844,6 +885,23 @@ final class Connection
         } finally {
             $this->commit($tr);
         }
+    }
+
+    // ------------------------------------------------------------------ services
+
+    /** @internal see Service::start() */
+    public function serviceStart(string $spb): void
+    {
+        $this->ch->write(pack('N3', self::OP_SERVICE_START, $this->dbHandle(), 0) . self::xdrBytes($spb));
+        $this->response();
+    }
+
+    /** @internal see Service::query() */
+    public function serviceInfo(string $send, string $items, int $bufferLength): string
+    {
+        $this->ch->write(pack('N3', self::OP_SERVICE_INFO, $this->dbHandle(), 0) . self::xdrBytes($send)
+            . self::xdrBytes($items) . pack('N', $bufferLength));
+        return $this->response()[2];
     }
 
     // ------------------------------------------------------------------ events
