@@ -1,0 +1,225 @@
+{
+    "driver": "pdo_firebird",
+    "options": null,
+    "driverVersion": "pdo_firebird 8.6.1, client library LI-V6.3.4.1812 Firebird 5.0",
+    "jit": false,
+    "php": "8.6.1 ZTS, Linux",
+    "bigint": null,
+    "server": "LI-V3.0.14.33856 Firebird 3.0",
+    "serverMajor": 3,
+    "connection": {
+        "protocol": "P15",
+        "crypt": null,
+        "compressed": null,
+        "auth": "Srp"
+    },
+    "machine": {
+        "cpu": "AMD EPYC 7763 64-Core Processor",
+        "cores": 4,
+        "memoryGb": 15.6,
+        "kernel": "7.0.0-1024-azure",
+        "arch": "x86_64"
+    },
+    "loadAverageAtStart": 1.65,
+    "date": "2026-12-21T08:55:28Z",
+    "tests": {
+        "connect": {
+            "title": "Connect, attach, detach",
+            "warmup": 7.792,
+            "wall": [
+                7.651,
+                7.539,
+                7.685,
+                7.874,
+                7.59
+            ],
+            "cpu": [
+                3.363,
+                3.308,
+                3.326,
+                3.489,
+                3.311
+            ]
+        },
+        "select1": {
+            "title": "1,000 × SELECT 1 FROM RDB$DATABASE, a new statement each time",
+            "warmup": 251.992,
+            "wall": [
+                254.769,
+                242.039,
+                245.242,
+                245.958,
+                251.872
+            ],
+            "cpu": [
+                111.334,
+                100.587,
+                89.003,
+                85.786,
+                100.447
+            ]
+        },
+        "prepared": {
+            "title": "1,000 × one prepared SELECT with a parameter",
+            "warmup": 112.456,
+            "wall": [
+                109.019,
+                101.966,
+                106.783,
+                105.746,
+                106.997
+            ],
+            "cpu": [
+                38.131,
+                35.446,
+                40.485,
+                40.122,
+                43.79
+            ]
+        },
+        "insert": {
+            "title": "Insert 5,000 rows, 9 parameters, one prepared statement, commit",
+            "warmup": 867.347,
+            "wall": [
+                870.656,
+                864.151,
+                854.715,
+                861.577,
+                881.496
+            ],
+            "cpu": [
+                333.38,
+                322.895,
+                317.015,
+                331.706,
+                335.711
+            ]
+        },
+        "fetch10k": {
+            "title": "Fetch 10,000 rows, 8 columns of mixed types",
+            "warmup": 43.588,
+            "wall": [
+                34.588,
+                34.499,
+                34.72,
+                34.539,
+                34.475
+            ],
+            "cpu": [
+                32.648,
+                32.614,
+                32.891,
+                32.776,
+                32.682
+            ]
+        },
+        "fetch100k": {
+            "title": "Fetch 100,000 rows, 8 columns of mixed types",
+            "warmup": 328.526,
+            "wall": [
+                329.659,
+                328.795,
+                332.108,
+                359.72,
+                328.592
+            ],
+            "cpu": [
+                327.721,
+                326.946,
+                330.174,
+                357.742,
+                326.68
+            ]
+        },
+        "smallblobs": {
+            "title": "Fetch 2,000 rows, each with a text BLOB of 500 characters",
+            "warmup": 274.862,
+            "wall": [
+                263.573,
+                305.977,
+                259.356,
+                306.604,
+                313.483
+            ],
+            "cpu": [
+                142.966,
+                164.442,
+                138.259,
+                166.295,
+                163.239
+            ]
+        },
+        "blobw1": {
+            "title": "Write a 1 MB BLOB, commit",
+            "warmup": 26.343,
+            "wall": [
+                26.085,
+                24.754,
+                21.994,
+                23.466,
+                22.985
+            ],
+            "cpu": [
+                9.33,
+                7.882,
+                6.719,
+                6.729,
+                6.732
+            ]
+        },
+        "blobr1": {
+            "title": "Read a 1 MB BLOB",
+            "warmup": 14.078,
+            "wall": [
+                13.681,
+                13.331,
+                13.148,
+                13.031,
+                13.456
+            ],
+            "cpu": [
+                11.032,
+                10.851,
+                10.751,
+                10.707,
+                9.977
+            ]
+        },
+        "blobw10": {
+            "title": "Write a 10 MB BLOB, commit",
+            "warmup": 232.608,
+            "wall": [
+                218.519,
+                219.736,
+                204.738,
+                203.568,
+                213.081
+            ],
+            "cpu": [
+                64.663,
+                66.581,
+                59.734,
+                59.684,
+                66.969
+            ]
+        },
+        "blobr10": {
+            "title": "Read a 10 MB BLOB",
+            "warmup": 108.028,
+            "wall": [
+                107.495,
+                106.994,
+                107.078,
+                107.546,
+                121.059
+            ],
+            "cpu": [
+                92.108,
+                91.654,
+                91.603,
+                92.94,
+                106.502
+            ]
+        }
+    }
+}
