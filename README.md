@@ -24,6 +24,7 @@ before relying on it.
 - `ext-openssl` with the `chacha20` cipher for ChaCha wire encryption. Without it only Arc4
   (implemented in PHP) or no encryption is possible.
 - `ext-zlib` for wire compression only.
+- `ext-pcntl` only to cancel a running statement from a signal handler (see below).
 - `ext-pdo` (the PDO core, no driver) for the PDO-style API only.
 - A Firebird 3.0 or later server reachable over TCP with Srp or Srp256 authentication.
 
@@ -91,7 +92,7 @@ value for value and type for type. That covers:
 - Message texts come from a table built into this library (Firebird 5.0.4 texts, plus codes that are new in
   Firebird 6). A server with newer or translated messages does not change them.
 - Extra connection options, given by name in the options array: `wireCrypt`, `cryptPlugin`, `authPlugin`,
-  `timeout`, `timeZone`, `wireCompression`, `inlineBlobSize`, `maxProtocol`. `$db->getConnection()` returns the low-level connection.
+  `timeout`, `timeZone`, `wireCompression`, `inlineBlobSize`, `maxProtocol`, `statementTimeout`. `$db->getConnection()` returns the low-level connection.
 - The `pdo_firebird` of PHP 8.3 and older was not compared: it behaves differently in places, transactions for
   example. This class follows the newer one on every PHP version.
 
@@ -155,7 +156,7 @@ $c->close();
 
 Connection options: `host`, `port`, `database`, `user`, `password`, `role`, `charset` (default `UTF8`),
 `wireCrypt` (see below), `cryptPlugin` (`ChaCha64`, `ChaCha`, `Arc4`), `authPlugin` (`Srp256`, `Srp`),
-`wireCompression`, `inlineBlobSize`, `maxProtocol` (see below), `timeout`, `timeZone`, `create`, `pageSize`, `nativeTypes`. Errors are `FirebirdPure\FirebirdException`s with
+`wireCompression`, `inlineBlobSize`, `maxProtocol`, `statementTimeout` (see below), `timeout`, `timeZone`, `create`, `pageSize`, `nativeTypes`. Errors are `FirebirdPure\FirebirdException`s with
 `sqlState`, `sqlCode` and `gdsCodes`.
 
 **Encryption.** By default the session is encrypted when the server offers it, and is **in clear when the server has
@@ -206,6 +207,33 @@ on the server; commit it yourself. Under it is the prepare flag that protocol 20
 `$c->prepare($tr, $sql, Statement::PREPARE_REQUIRE_SEMICOLON)` keeps a trailing semicolon as the end of the statement, and
 text cut short inside a statement fails with GDS code 335544851 ("Unexpected end of command").
 
+**Statement timeouts** (Firebird 4 and later). The server stops a statement that runs too long; the statement fails with
+SQLSTATE `HY008` and GDS codes 335544794 and 335545129 (one statement) or 335545128 (the connection's limit). The connection
+stays usable.
+
+```php
+$st = $c->prepare($tr, $sql);
+$st->timeout = 5000;                      // milliseconds, this statement only
+$c->setStatementTimeout(30000);           // every statement of the connection (SET STATEMENT TIMEOUT); 0 switches it off
+new Connection([... , 'statementTimeout' => 30000]);   // the same as an option; FirebirdPure\PDO takes it too
+```
+
+**Cancel.** `$c->cancel()` stops what the server is doing for the connection; the statement fails with GDS code 335544794
+("operation was cancelled"), and the connection and its transaction stay usable. PHP runs one thing at a time, so call it from
+a signal handler:
+
+```php
+pcntl_async_signals(true);
+pcntl_signal(SIGINT, fn () => $c->cancel());       // Ctrl+C stops the query, not the script
+pcntl_signal(SIGALRM, fn () => $c->cancel());
+pcntl_alarm(10);                                   // or a time limit kept by the client
+```
+
+With async signals on, the driver waits for the server's answer with `stream_select()`, which a signal interrupts; a
+plain blocking read would not let the handler run until the server answered. `Connection::CANCEL_DISABLE` and
+`CANCEL_ENABLE` make the server refuse and accept cancel requests; `CANCEL_ABORT` closes the socket at once. Cancel works
+on every supported server, with each encryption and with compression.
+
 The protocol version is the highest one both sides know; `maxProtocol` (13 to 20) limits it.
 
 ## What is implemented in the protocol
@@ -227,8 +255,8 @@ The protocol version is the highest one both sides know; `maxProtocol` (13 to 20
 ## What is not implemented
 
 - Firebird 2.5 and older (protocol below 13), Legacy_Auth, Win_Sspi and other authentication plugins.
-- Events, the services API (backup, restore, users, statistics), cancelling a running statement.
-- `ARRAY` columns. The batch API of Firebird 4. Statement timeouts.
+- Events, the services API (backup, restore, users, statistics).
+- `ARRAY` columns. The batch API of Firebird 4. Idle timeouts (`setIdleTimeout`; not tested as SQL either).
 - Transactions over several databases (two-phase commit).
 - Embedded and local (non-TCP) connections. Database encryption key callbacks.
 - Persistent connections and connection pooling.
@@ -258,7 +286,11 @@ The image has PHP with `pdo_firebird` and php-firebird 6.1.1, so the comparison 
 extensions those tests are skipped and the rest still runs. Against another server set `FB_HOST`, `FB_PORT`,
 `FB_USER`, `FB_PASSWORD` and `FB_DIR` (a directory on the server where databases may be created).
 
-Result on 21 December 2026, after protocol 20 was added: the 73 tests pass with PHP 8.6.1 against Firebird 3.0.14, 4.0.7,
+Result on 21 December 2026, after statement timeouts and cancel were added: the 77 tests pass with PHP 8.6.1 against
+Firebird 3.0.14, 4.0.7, 5.0.4 and 6.0.0.2610, and with PHP 8.1.34 against Firebird 5.0.4. The cancel tests need `ext-pcntl`
+(the test image has it); they stop a running statement from a `SIGALRM` handler, with and without compression.
+
+Earlier on 21 December 2026, after protocol 20 was added: the 73 tests pass with PHP 8.6.1 against Firebird 3.0.14, 4.0.7,
 5.0.4 and 6.0.0.2610 (snapshot), and with PHP 8.1.34 and 8.3.38 against Firebird 6. The wider matrix below is from
 20 December, with the 69 tests of that day (before protocol 20).
 

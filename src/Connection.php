@@ -47,6 +47,13 @@ final class Connection
     private const OP_CRYPT = 96;
     private const OP_COND_ACCEPT = 98;
     private const OP_INLINE_BLOB = 114;
+    private const OP_CANCEL = 91;
+
+    /** Kinds for cancel(): stop the running statement; allow, refuse cancelling; close the connection. */
+    public const CANCEL_DISABLE = 1;
+    public const CANCEL_ENABLE = 2;
+    public const CANCEL_RAISE = 3;
+    public const CANCEL_ABORT = 4;
 
     private const CNCT_USER = 1;
     private const CNCT_HOST = 4;
@@ -144,6 +151,8 @@ final class Connection
      *  - maxProtocol: highest protocol version to offer, 13 to 20 (default)
      *  - authPlugin: "Srp256" (default) or "Srp"
      *  - timeout: seconds for connecting and for every read (default: none)
+     *  - statementTimeout: milliseconds any statement may run before the server stops it (Firebird 4+),
+     *    see setStatementTimeout(); Statement::$timeout sets it for one statement
      *  - create: true to create the database instead of attaching; pageSize (default 8192)
      *  - timeZone: session time zone (Firebird 4+)
      *  - nativeTypes: false (default) asks a Firebird 4+ server to send DECFLOAT as VARCHAR and the
@@ -192,6 +201,9 @@ final class Connection
                 throw new FirebirdException('Wire encryption was required, but the server does not offer it', [335545064], -902, '28000');
             }
             $this->attach($database, $user, $authData, $options);
+            if (!empty($options['statementTimeout'])) {
+                $this->setStatementTimeout((int) $options['statementTimeout']);
+            }
         } catch (\Throwable $e) {
             $this->ch->close();
             throw $e;
@@ -756,6 +768,53 @@ final class Connection
         } finally {
             $this->dbHandle = -1;
             $this->ch->close();
+        }
+    }
+
+    /**
+     * Stop what the server is doing for this connection (protocol 12 and later, so every server this
+     * driver supports). The statement that runs fails with GDS code 335544794 ("operation was cancelled");
+     * the connection and its transactions stay usable.
+     *
+     * PHP runs one thing at a time, so call it from a signal handler while a statement runs, for example
+     * after pcntl_async_signals(true) and pcntl_signal(SIGALRM, fn () => $connection->cancel()) with
+     * pcntl_alarm(), or on SIGINT. With async signals on, the driver waits for the server's answer in a way
+     * that lets the handler run.
+     *
+     * CANCEL_DISABLE and CANCEL_ENABLE make the server refuse and accept cancel requests again;
+     * CANCEL_ABORT closes the socket at once, as the Firebird client library does.
+     */
+    public function cancel(int $kind = self::CANCEL_RAISE): void
+    {
+        if ($kind === self::CANCEL_ABORT) {
+            $this->dbHandle = -1;
+            $this->ch->close();
+            return;
+        }
+        if ($kind < self::CANCEL_DISABLE || $kind > self::CANCEL_RAISE) {
+            throw new \InvalidArgumentException("Unknown cancel kind $kind");
+        }
+        $this->ch->sendUrgent(pack('N2', self::OP_CANCEL, $kind));
+    }
+
+    /**
+     * Limit every statement of this connection to $milliseconds (0: no limit), with SET STATEMENT TIMEOUT.
+     * A statement that runs longer fails with GDS code 335545128 ("Attachment level timeout expired").
+     * Statement::$timeout sets a limit for one statement. Firebird 4 and later.
+     */
+    public function setStatementTimeout(int $milliseconds): void
+    {
+        if ($this->protocol < 16) {
+            throw new FirebirdException('Statement timeouts need Firebird 4 or later', [335544378], -901, '0A000');
+        }
+        if ($milliseconds < 0 || $milliseconds > 0xFFFFFFFF) {
+            throw new \InvalidArgumentException('The timeout must be between 0 and 4294967295 milliseconds');
+        }
+        $tr = $this->startTransaction();
+        try {
+            $this->executeImmediate($tr, "SET STATEMENT TIMEOUT $milliseconds MILLISECOND");
+        } finally {
+            $this->commit($tr);
         }
     }
 

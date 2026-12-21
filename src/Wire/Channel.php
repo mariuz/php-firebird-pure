@@ -25,9 +25,15 @@ final class Channel
     private ?Cipher $dec = null;
     private ?\DeflateContext $deflate = null;
     private ?\InflateContext $inflate = null;
+    /** seconds to wait for data, 0 for no limit */
+    private float $timeout;
+    /** a flush() is writing; urgent bytes wait until it is done, so that they never land inside a packet */
+    private bool $flushing = false;
+    private string $urgent = '';
 
     public function __construct(string $host, int $port, float $timeout)
     {
+        $this->timeout = $timeout;
         $errno = 0;
         $errstr = '';
         $sock = @stream_socket_client(
@@ -101,6 +107,35 @@ final class Channel
         return $out;
     }
 
+    /**
+     * Send bytes now, ahead of anything queued and not sent yet (op_cancel). Safe to call from a signal
+     * handler: when the handler interrupted a flush(), the bytes follow as soon as that flush() is done.
+     */
+    public function sendUrgent(string $bytes): void
+    {
+        if ($this->sock === null) {
+            throw $this->lost('connection is closed');
+        }
+        $this->urgent .= $bytes;
+        if (!$this->flushing) {
+            $this->flushing = true;
+            try {
+                $this->sendUrgentNow();
+            } finally {
+                $this->flushing = false;
+            }
+        }
+    }
+
+    private function sendUrgentNow(): void
+    {
+        while ($this->urgent !== '') {
+            $data = $this->urgent;
+            $this->urgent = '';
+            $this->send($data);
+        }
+    }
+
     /** Queue bytes; they go out on the next flush() or read. */
     public function write(string $bytes): void
     {
@@ -117,6 +152,18 @@ final class Channel
         if ($this->sock === null) {
             throw $this->lost('connection is closed');
         }
+        $this->flushing = true;
+        try {
+            $this->send($data);
+            $this->sendUrgentNow();
+        } finally {
+            $this->flushing = false;
+        }
+    }
+
+    /** Compress, encrypt and write; the caller has set $flushing. */
+    private function send(string $data): void
+    {
         if ($this->deflate !== null) {
             $data = deflate_add($this->deflate, $data, ZLIB_SYNC_FLUSH);
         }
@@ -148,7 +195,13 @@ final class Channel
         if ($this->sock === null) {
             throw $this->lost('connection is closed');
         }
+        // With async signals on (pcntl_async_signals), wait in stream_select(): unlike a blocking read it
+        // returns when a signal arrives, so a handler can run, for example one that calls Connection::cancel().
+        $selectWait = \function_exists('pcntl_async_signals') && pcntl_async_signals();
         while (($have = \strlen($this->buf)) < $n) {
+            if ($selectWait) {
+                $this->waitForData();
+            }
             $chunk = @fread($this->sock, max(65536, $n - $have));
             if ($chunk === false || $chunk === '') {
                 $meta = stream_get_meta_data($this->sock);
@@ -159,6 +212,28 @@ final class Channel
                 $chunk = $this->dec->process($chunk);
             }
             $this->buf .= $this->inflate !== null ? $this->inflate($chunk) : $chunk;
+        }
+    }
+
+    private function waitForData(): void
+    {
+        $deadline = $this->timeout > 0 ? microtime(true) + $this->timeout : null;
+        while (true) {
+            if ($this->sock === null) {
+                throw $this->lost('connection is closed');
+            }
+            $r = [$this->sock];
+            $w = $e = null;
+            $left = $deadline === null ? null : max(0.0, $deadline - microtime(true));
+            $ready = @stream_select($r, $w, $e, $left === null ? null : (int) $left, $left === null ? null : (int) (($left - (int) $left) * 1e6));
+            if ($ready > 0) {
+                return;
+            }
+            if ($ready === 0 && $deadline !== null && microtime(true) >= $deadline) {
+                $this->close();
+                throw $this->lost('timeout reading data from the connection');
+            }
+            // false: interrupted by a signal, whose handler has run by now; wait again
         }
     }
 

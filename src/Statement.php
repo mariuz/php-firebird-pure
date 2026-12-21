@@ -93,6 +93,13 @@ final class Statement
     /** Set before execute() to open the cursor scrollable, for fetchPrior(), fetchAbsolute() etc. (Firebird 5 and later) */
     public bool $scrollable = false;
 
+    /**
+     * Milliseconds the server lets execute() and the fetches of its cursor run (0: no limit of its own;
+     * Connection::setStatementTimeout() may still apply). Firebird 4 and later. A statement that runs
+     * longer fails with GDS code 335545129 ("Statement level timeout expired").
+     */
+    public int $timeout = 0;
+
     private Connection $conn;
     /** the open cursor is scrollable */
     private bool $scrolling = false;
@@ -518,10 +525,16 @@ final class Statement
         if ($scroll && $conn->protocol < 18) {
             throw new FirebirdException('Scrollable cursors over the network need Firebird 5 or later', [335544378], -901, '0A000');
         }
+        if ($this->timeout !== 0 && $conn->protocol < 16) {
+            throw new FirebirdException('Statement timeouts need Firebird 4 or later', [335544378], -901, '0A000');
+        }
+        if ($this->timeout < 0 || $this->timeout > 0xFFFFFFFF) {
+            throw new \InvalidArgumentException('The timeout must be between 0 and 4294967295 milliseconds');
+        }
         $this->scrolling = $scroll;
         $this->pastEnd = false;
         // statement timeout, cursor flags (1: scrollable), largest BLOB to send along with a row
-        $tail = $conn->protocol >= 16 ? "\0\0\0\0" : '';
+        $tail = $conn->protocol >= 16 ? pack('N', $this->timeout) : '';
         if ($conn->protocol >= 18) {
             $tail .= $scroll ? "\0\0\0\1" : "\0\0\0\0";
         }

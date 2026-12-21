@@ -69,7 +69,7 @@ class PDO extends \PDO
             'charset' => $parts['charset'] ?? 'NONE',
             'role' => $parts['role'] ?? '',
         ];
-        foreach (['wireCrypt', 'timeout', 'cryptPlugin', 'authPlugin', 'timeZone', 'wireCompression', 'inlineBlobSize', 'maxProtocol'] as $k) {
+        foreach (['wireCrypt', 'timeout', 'cryptPlugin', 'authPlugin', 'timeZone', 'wireCompression', 'inlineBlobSize', 'maxProtocol', 'statementTimeout'] as $k) {
             if (\array_key_exists($k, $options)) {
                 $connOptions[$k] = $options[$k];
                 unset($options[$k]);
