@@ -62,3 +62,28 @@ php benchmark/bench.php --driver=pure-pdo --host=dbhost --dir=/var/lib/firebird/
 php -n -d extension=gmp benchmark/bench.php --driver=pure-ibase --host=dbhost    # without the interbase extension
 php benchmark/report.php
 ```
+
+## Results page for each release
+
+[.github/workflows/benchmark.yml](../.github/workflows/benchmark.yml) runs when a tag `v*` is pushed (for example
+`v0.2.0`), or by hand for an existing tag. It builds the PHP image, starts Firebird 3, 4, 5 and a 6 snapshot, runs
+`run.sh`, and commits the results to the `gh-pages` branch:
+
+```
+data/<version>/fb5-pure-pdo.json ...   what bench.php wrote, one file per server and driver
+data/<version>/features.json           php benchmark/features.php at that release
+data/<version>/meta.json               tag, commit, date, runner
+index.html                             php benchmark/site.php data index.html
+.nojekyll
+```
+
+`site.php` builds one static page from all releases. It shows, for the latest release, a small bar chart per test
+(median, fastest and slowest run of each driver, one tab per Firebird version, a table under the charts). Across releases
+it shows each pure driver's time divided by the time of `pdo_firebird` in the same run, which keeps releases measured on
+different runners comparable. It also shows the features table, one column per release, from
+[features.php](features.php); keep that list in step with the README.
+
+GitHub Pages has to serve the `gh-pages` branch (Settings > Pages > Deploy from a branch > `gh-pages`, `/ (root)`).
+To try the page locally, put result files in `somewhere/data/0.1.0/` and run
+`php benchmark/site.php somewhere/data somewhere/index.html`.
+

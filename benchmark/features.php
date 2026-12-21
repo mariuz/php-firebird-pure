@@ -1,0 +1,53 @@
+<?php
+
+/**
+ * What the driver implements, for the benchmark page (benchmark/site.php). Keep it in step with README.md.
+ * Each release's copy is saved next to its results, so the page shows how the list changed from release to release.
+ *
+ *   php benchmark/features.php        prints the list as JSON
+ *
+ * status: "yes" implemented and tested, "partial" implemented with limits (see note), "no" not implemented.
+ *
+ * @return list<array{area:string, feature:string, status:string, note?:string}>
+ */
+
+declare(strict_types=1);
+
+$features = [
+    // ---------------------------------------------------------------- servers and protocol
+    ['area' => 'Servers and protocol', 'feature' => 'Firebird 3.0, 4.0, 5.0, 6.0 snapshot', 'status' => 'yes'],
+    ['area' => 'Servers and protocol', 'feature' => 'Firebird 2.5 and older (protocol below 13)', 'status' => 'no'],
+    ['area' => 'Servers and protocol', 'feature' => 'Protocol versions 13 to 20', 'status' => 'yes', 'note' => 'maxProtocol limits it'],
+    ['area' => 'Servers and protocol', 'feature' => 'Srp256 and Srp authentication', 'status' => 'yes'],
+    ['area' => 'Servers and protocol', 'feature' => 'Legacy_Auth, Win_Sspi and other plugins', 'status' => 'no'],
+    ['area' => 'Servers and protocol', 'feature' => 'Wire encryption: ChaCha64, ChaCha, Arc4', 'status' => 'yes', 'note' => 'ChaCha needs ext-openssl'],
+    ['area' => 'Servers and protocol', 'feature' => 'Wire compression (zlib)', 'status' => 'yes', 'note' => 'needs ext-zlib; off by default'],
+    ['area' => 'Servers and protocol', 'feature' => 'Scrollable cursors (protocol 18)', 'status' => 'yes', 'note' => 'Firebird 5 and later'],
+    ['area' => 'Servers and protocol', 'feature' => 'BLOBs sent with the rows (protocol 19)', 'status' => 'yes', 'note' => 'Firebird 5 (tested with 5.0.4)'],
+    ['area' => 'Servers and protocol', 'feature' => 'Prepare flags, scripts without SET TERM (protocol 20)', 'status' => 'yes', 'note' => 'Firebird 6'],
+    ['area' => 'Servers and protocol', 'feature' => 'Embedded and local (non-TCP) connections', 'status' => 'no'],
+    // ---------------------------------------------------------------- SQL
+    ['area' => 'SQL and types', 'feature' => 'Prepare, execute, fetch in batches, RETURNING, procedures', 'status' => 'yes'],
+    ['area' => 'SQL and types', 'feature' => 'Transactions with any parameter block, retaining', 'status' => 'yes'],
+    ['area' => 'SQL and types', 'feature' => 'Transactions over several databases (two-phase commit)', 'status' => 'no'],
+    ['area' => 'SQL and types', 'feature' => 'BLOBs: write, read, information, as parameters and columns', 'status' => 'yes'],
+    ['area' => 'SQL and types', 'feature' => 'INT128, DECFLOAT, WITH TIME ZONE types (Firebird 4)', 'status' => 'yes', 'note' => 'DECFLOAT as text'],
+    ['area' => 'SQL and types', 'feature' => 'ARRAY columns', 'status' => 'no'],
+    ['area' => 'SQL and types', 'feature' => 'Batch API of Firebird 4', 'status' => 'no'],
+    ['area' => 'SQL and types', 'feature' => 'Statement timeouts, cancelling a statement', 'status' => 'no'],
+    ['area' => 'SQL and types', 'feature' => 'Events', 'status' => 'no'],
+    ['area' => 'SQL and types', 'feature' => 'Services API (backup, restore, users, statistics)', 'status' => 'no'],
+    // ---------------------------------------------------------------- APIs
+    ['area' => 'PHP APIs', 'feature' => 'PDO style (FirebirdPure\\PDO), compared with pdo_firebird', 'status' => 'yes', 'note' => '111 checks equal'],
+    ['area' => 'PHP APIs', 'feature' => 'PDO::FETCH_LAZY, persistent connections', 'status' => 'no'],
+    ['area' => 'PHP APIs', 'feature' => 'ibase_* / fbird_* functions, compared with php-firebird', 'status' => 'partial', 'note' => 'handles are objects; no services, users, events'],
+    ['area' => 'PHP APIs', 'feature' => 'Low-level Connection and Statement classes', 'status' => 'yes'],
+    ['area' => 'PHP APIs', 'feature' => 'PHP 8.1 to 8.6, 64-bit', 'status' => 'yes', 'note' => 'tested on Linux only'],
+    ['area' => 'PHP APIs', 'feature' => '32-bit PHP', 'status' => 'no'],
+];
+
+if (PHP_SAPI === 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE__) {
+    echo json_encode($features, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE), "\n";
+}
+
+return $features;

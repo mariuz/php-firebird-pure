@@ -285,6 +285,10 @@ for compression, and every server agreed when this driver asked.
 
 ## Benchmark
 
+Each tagged release is benchmarked by a GitHub workflow, and the results of all releases, with charts and the table of
+implemented features, are published at <https://mariuz.github.io/php-firebird-pure/> (see
+[benchmark/README.md](benchmark/README.md#results-page-for-each-release)). The numbers below were measured by hand.
+
 [benchmark/](benchmark/) compares `pdo_firebird` 8.6.1, php-firebird 6.1.1 (both with the Firebird 5.0.4 client
 library) and this driver on the same operations against the same server. All numbers, the method and the machine are in
 [benchmark/RESULTS.md](benchmark/RESULTS.md). Median wall time in milliseconds against Firebird 5.0.4 (protocol 19 for all

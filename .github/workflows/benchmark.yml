@@ -1,0 +1,103 @@
+# Benchmark a release and publish the results page.
+#
+# When a tag v* is pushed (for example v0.2.0), this runs benchmark/run.sh against Firebird 3, 4, 5 and a
+# 6 snapshot, stores the results under data/<version>/ on the gh-pages branch next to those of earlier
+# releases, and rebuilds index.html there with benchmark/site.php. GitHub Pages serves that branch.
+#
+# Run it by hand (Actions > Benchmark page > Run workflow) to benchmark an existing tag again; its old
+# results are replaced.
+name: Benchmark page
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to benchmark, for example v0.2.0'
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: benchmark-pages
+  cancel-in-progress: false
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Version from the tag
+        run: |
+          version="${TAG#v}"
+          if ! [[ "$version" =~ ^[0-9]+(\.[0-9]+)*([-.][0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::Tag $TAG does not look like a version"; exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          code=$(grep -oP "VERSION = '\K[^']+" src/PDO.php || true)
+          [ "$code" = "$version" ] || echo "::warning::The tag is $TAG, but src/PDO.php says VERSION = '$code'"
+
+      - name: Build the PHP image (PHP 8.6 with pdo_firebird and php-firebird for comparison)
+        run: docker build -t fbpure-php:8.6 docker
+
+      - name: Start Firebird 3, 4, 5 and 6
+        run: |
+          bash docker/up.sh 3 4 5 6
+          for v in 3 4 5 6; do
+            for i in $(seq 90); do
+              if docker run --rm --network fbpure fbpure-php:8.6 php -r 'exit(@fsockopen($argv[1], 3050) ? 0 : 1);' "fbpure-fb$v"; then
+                echo "Firebird $v is up"; break
+              fi
+              [ "$i" = 90 ] && { echo "::error::Firebird $v did not start"; docker logs "fbpure-fb$v"; exit 1; }
+              sleep 2
+            done
+          done
+
+      - name: Run the benchmark
+        run: |
+          rm -f benchmark/results/*.json
+          bash benchmark/run.sh
+
+      - name: Add the results to the gh-pages branch and rebuild the page
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git fetch --depth 1 origin gh-pages; then
+            git worktree add pages FETCH_HEAD
+            git -C pages checkout -B gh-pages
+          else
+            git worktree add --detach pages
+            git -C pages checkout --orphan gh-pages
+            git -C pages rm -rfq .
+          fi
+          dir="pages/data/$VERSION"
+          rm -rf "$dir"
+          mkdir -p "$dir"
+          cp benchmark/results/fb*.json "$dir/"
+          php_run() { docker run --rm -u "$(id -u):$(id -g)" -v "$PWD":/app -w /app fbpure-php:8.6 php -n "$@"; }
+          php_run benchmark/features.php > "$dir/features.json"
+          jq -n --arg version "$VERSION" --arg tag "$TAG" --arg commit "$(git rev-parse HEAD)" \
+                --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg runner "GitHub Actions, $(nproc) cores" \
+                '{version: $version, tag: $tag, commit: $commit, date: $date, runner: $runner}' > "$dir/meta.json"
+          php_run benchmark/site.php pages/data pages/index.html
+          touch pages/.nojekyll
+          git -C pages add -A
+          git -C pages commit -q -m "Benchmark results for $TAG"
+          git -C pages push origin HEAD:gh-pages
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "## Benchmark of $TAG"
+            [ -f benchmark/RESULTS.md ] && sed -n '1,200p' benchmark/RESULTS.md
+          } >> "$GITHUB_STEP_SUMMARY"
