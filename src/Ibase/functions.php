@@ -2,6 +2,7 @@
 
 // Loaded by src/ibase.php when the interbase extension is absent. Do not include it directly.
 
+use FirebirdPure\Ibase\EventHandler;
 use FirebirdPure\Ibase\Runtime as R;
 
 function ibase_connect(?string $database = null, ?string $username = null, ?string $password = null, ?string $charset = null, mixed $buffers = null, mixed $dialect = null, ?string $role = null, mixed $sync = null): mixed
@@ -255,22 +256,28 @@ function ibase_server_info(mixed ...$args): bool
     return R::notImplemented('ibase_server_info');
 }
 
-/** Not implemented: warns and returns false. */
-function ibase_wait_event(mixed ...$args): bool
+/**
+ * ibase_wait_event([link,] event1, ...): waits until one of the events is posted (and committed) and returns its name.
+ * Posts made before the call are not counted.
+ */
+function ibase_wait_event(mixed ...$args): string|false
 {
-    return R::notImplemented('ibase_wait_event');
+    return R::waitEvent($args);
 }
 
-/** Not implemented: warns and returns false. */
-function ibase_set_event_handler(mixed ...$args): bool
+/**
+ * ibase_set_event_handler([link,] callback, event1, ...): calls callback(name, link) for each posted event; it stops
+ * when the callback returns false. Notifications are read when the script calls an ibase_* function (and in
+ * ibase_wait_event()), as PHP code cannot run in the background.
+ */
+function ibase_set_event_handler(mixed ...$args): EventHandler|false
 {
-    return R::notImplemented('ibase_set_event_handler');
+    return R::setEventHandler($args);
 }
 
-/** Not implemented: warns and returns false. */
-function ibase_free_event_handler(mixed ...$args): bool
+function ibase_free_event_handler(mixed $event): bool
 {
-    return R::notImplemented('ibase_free_event_handler');
+    return R::freeEventHandler($event);
 }
 
 /** There is no client library: this is the version of firebird-pure. */

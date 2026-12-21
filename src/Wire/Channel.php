@@ -215,6 +215,24 @@ final class Channel
         }
     }
 
+    /**
+     * Whether unread data is there or arrives within $seconds (null: wait as long as it takes, 0: do not wait).
+     * A signal ends the wait early with false.
+     */
+    public function waitReadable(?float $seconds): bool
+    {
+        if ($this->pos < \strlen($this->buf)) {
+            return true;
+        }
+        if ($this->sock === null) {
+            throw $this->lost('connection is closed');
+        }
+        $r = [$this->sock];
+        $w = $e = null;
+        $ready = @stream_select($r, $w, $e, $seconds === null ? null : (int) $seconds, $seconds === null ? null : (int) round(($seconds - (int) $seconds) * 1e6));
+        return $ready > 0;
+    }
+
     private function waitForData(): void
     {
         $deadline = $this->timeout > 0 ? microtime(true) + $this->timeout : null;

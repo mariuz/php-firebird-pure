@@ -36,6 +36,9 @@ final class Runtime
     private static ?Link $default = null;
     private static string|false $errmsg = false;
     private static int|false $errcode = false;
+    /** @var array<int,EventHandler> */
+    private static array $handlers = [];
+    private static bool $dispatching = false;
 
     // ------------------------------------------------------------------ errors
 
@@ -43,6 +46,9 @@ final class Runtime
     {
         self::$errmsg = false;
         self::$errcode = false;
+        if (self::$handlers !== [] && !self::$dispatching) {
+            self::dispatchEvents();
+        }
     }
 
     /** @return false */
@@ -720,6 +726,115 @@ final class Runtime
             return (string) new BlobId($id);
         } catch (FirebirdException $e) {
             return self::fail('ibase_blob_import', $e);
+        }
+    }
+
+    // ------------------------------------------------------------------ events
+
+    /** Split [link,] [callback,] names... */
+    private static function eventArgs(array $args, bool $callback): array
+    {
+        $link = null;
+        if (($args[0] ?? null) instanceof Link) {
+            $link = array_shift($args);
+        }
+        $fn = null;
+        if ($callback) {
+            $fn = array_shift($args);
+            if (!\is_callable($fn)) {
+                throw new \TypeError('ibase_set_event_handler(): Argument #' . ($link ? 2 : 1) . ' must be a valid callback');
+            }
+        }
+        if ($args === []) {
+            throw new \ArgumentCountError('At least one event name is needed');
+        }
+        if (\count($args) > 15) {
+            throw new \ArgumentCountError('At most 15 events can be given');
+        }
+        return [self::link($link), $fn, array_map('strval', $args)];
+    }
+
+    public static function waitEvent(array $args): string|false
+    {
+        self::reset();
+        try {
+            [$link, , $names] = self::eventArgs($args, false);
+            $ev = $link->conn->listen($names);
+            try {
+                do {
+                    $posted = $ev->wait(null);
+                    // a signal handler ended the wait; carry on unless it closed the link
+                } while ($posted === null && $link->conn->isOpen());
+            } finally {
+                if ($link->conn->isOpen()) {
+                    $ev->close();
+                }
+            }
+            if ($posted === null) {
+                return false;
+            }
+            self::dispatchEvents();
+            return (string) array_key_first($posted);
+        } catch (FirebirdException $e) {
+            return self::fail('ibase_wait_event', $e);
+        }
+    }
+
+    public static function setEventHandler(array $args): EventHandler|false
+    {
+        self::reset();
+        try {
+            [$link, $fn, $names] = self::eventArgs($args, true);
+            $h = new EventHandler($link, $link->conn->listen($names), $fn);
+        } catch (FirebirdException $e) {
+            return self::fail('ibase_set_event_handler', $e);
+        }
+        self::$handlers[spl_object_id($h)] = $h;
+        return $h;
+    }
+
+    public static function freeEventHandler(mixed $h): bool
+    {
+        if (!$h instanceof EventHandler) {
+            throw new \TypeError('ibase_free_event_handler(): supplied argument is not a valid Firebird/InterBase event resource');
+        }
+        unset(self::$handlers[spl_object_id($h)]);
+        try {
+            if ($h->link->conn->isOpen()) {
+                $h->events->close();
+            }
+        } catch (FirebirdException $e) {
+            return self::fail('ibase_free_event_handler', $e);
+        }
+        return true;
+    }
+
+    /** Run the handlers of the events that have been posted. */
+    private static function dispatchEvents(): void
+    {
+        self::$dispatching = true;
+        try {
+            foreach (self::$handlers as $key => $h) {
+                if (!$h->link->conn->isOpen() || !$h->events->isOpen()) {
+                    unset(self::$handlers[$key]);
+                    continue;
+                }
+                try {
+                    $posted = $h->events->poll();
+                } catch (FirebirdException $e) {
+                    unset(self::$handlers[$key]);
+                    continue;
+                }
+                foreach (array_keys($posted) as $name) {
+                    if (($h->callback)((string) $name, $h->link) === false) {
+                        unset(self::$handlers[$key]);
+                        $h->events->close();
+                        break;
+                    }
+                }
+            }
+        } finally {
+            self::$dispatching = false;
         }
     }
 

@@ -260,6 +260,32 @@ foreach (['rec_version' => IBASE_COMMITTED | IBASE_REC_VERSION | IBASE_WAIT, 'no
     ibase_commit($tr);
 }
 $out['fetch blobs flag'] = ibase_fetch_row(ibase_query($db, "select cast('abc' as blob sub_type text) from rdb\$database"), IBASE_FETCH_BLOBS);
+
+// events: another process posts ev_b until it is stopped, so it does not matter when the wait begins
+$poster = static fn (string $event) => proc_open([PHP_BINARY, __DIR__ . '/post_event.php', $database, $user, $password, $event],
+    [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
+$p = $poster('ev_b');
+$out['wait event'] = ibase_wait_event($db, 'ev_a', 'ev_b');
+proc_terminate($p);
+proc_close($p);
+// php-firebird calls the handler from a thread of the client library, which crashes PHP
+if (!extension_loaded('interbase')) {
+    $calls = [];
+    $h = ibase_set_event_handler($db, static function ($name, $link) use (&$calls): bool {
+        $calls[] = $name;
+        return false;
+    }, 'ev_c');
+    $out['set event handler'] = $handle($h);
+    $p = $poster('ev_c');
+    for ($until = microtime(true) + 20; $calls === [] && microtime(true) < $until; usleep(20000)) {
+        ibase_free_result(ibase_query($db, 'select 1 from rdb$database'));
+    }
+    proc_terminate($p);
+    proc_close($p);
+    $out['event handler calls'] = $calls;
+    $out['free event handler'] = ibase_free_event_handler($h);
+}
+
 $out['commit default'] = ibase_commit($db);
 $out['close'] = ibase_close($db);
 

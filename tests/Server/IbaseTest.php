@@ -78,6 +78,10 @@ final class IbaseTest extends TestCase
         self::assertSame(['handle', [10, 'ret']], $out['insert returning']);
         self::assertSame([0], $out['after rollback']);
         self::assertSame([1], $out['after commit']);
+        self::assertSame('ev_b', $out['wait event']);
+        self::assertSame('handle', $out['set event handler']);
+        self::assertSame(['ev_c'], $out['event handler calls']);
+        self::assertTrue($out['free event handler']);
         self::assertSame(['READ COMMITTED'], $out['isolation committed']);
         self::assertSame(['SNAPSHOT'], $out['isolation default']);
         self::assertSame(['CONSISTENCY'], $out['isolation consistency']);
@@ -116,6 +120,8 @@ final class IbaseTest extends TestCase
         $ext = $this->scenario(true);
         $pure = $this->scenario(false);
         unset($ext['implementation'], $pure['implementation']);
+        // not run with the extension, see the scenario
+        unset($pure['set event handler'], $pure['event handler calls'], $pure['free event handler']);
         // Known, wanted differences (README, "Differences from php-firebird"):
         // 1. php-firebird 6.1.1 calls INT128 and NUMERIC(38) columns "VARCHAR"; this library names the type
         if (isset($ext['firebird 4 field info'])) {

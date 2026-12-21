@@ -48,6 +48,13 @@ final class Connection
     private const OP_COND_ACCEPT = 98;
     private const OP_INLINE_BLOB = 114;
     private const OP_CANCEL = 91;
+    private const OP_QUE_EVENTS = 48;
+    private const OP_CANCEL_EVENTS = 49;
+    private const OP_EVENT = 52;
+    private const OP_CONNECT_REQUEST = 53;
+    private const OP_ABORT_AUX_CONNECTION = 95;
+    private const OP_EXIT = 2;
+    private const OP_DISCONNECT = 6;
 
     /** Kinds for cancel(): stop the running statement; allow, refuse cancelling; close the connection. */
     public const CANCEL_DISABLE = 1;
@@ -116,6 +123,18 @@ final class Connection
      * @internal
      */
     public int $lazy = 0;
+
+    private string $host;
+    private int $port;
+    private float $ioTimeout;
+    /** the second connection, on which the server sends event notifications; opened by the first listen() */
+    private ?Channel $aux = null;
+    private int $lastEventId = 0;
+    /**
+     * @internal event notifications read and not handed out yet: request id => event parameter block with the counts
+     * @var array<int,string>
+     */
+    public array $eventNotices = [];
 
     private int $dbHandle = -1;
     /** @var array{0:Srp,1:string,2:string}|null SRP state, login and password, when the login is finished during op_attach */
@@ -193,7 +212,10 @@ final class Connection
             throw new \RuntimeException('Wire compression needs the zlib extension');
         }
 
-        $this->ch = new Channel($host, $port, (float) ($options['timeout'] ?? 0));
+        $this->host = $host;
+        $this->port = $port;
+        $this->ioTimeout = (float) ($options['timeout'] ?? 0);
+        $this->ch = new Channel($host, $port, $this->ioTimeout);
         try {
             $authData = $this->handshake($database, $user, $password, $authPlugin, $wireCrypt, $forcePlugin, $maxProtocol, $compress);
             // checked before anything but the login has been sent
@@ -757,6 +779,8 @@ final class Connection
         }
         $this->dbHandle = -1;
         $this->ch->close();
+        $this->aux?->close();
+        $this->aux = null;
     }
 
     /** Drop the database this connection is attached to, and close the connection. */
@@ -768,6 +792,8 @@ final class Connection
         } finally {
             $this->dbHandle = -1;
             $this->ch->close();
+            $this->aux?->close();
+            $this->aux = null;
         }
     }
 
@@ -789,6 +815,8 @@ final class Connection
         if ($kind === self::CANCEL_ABORT) {
             $this->dbHandle = -1;
             $this->ch->close();
+            $this->aux?->close();
+            $this->aux = null;
             return;
         }
         if ($kind < self::CANCEL_DISABLE || $kind > self::CANCEL_RAISE) {
@@ -816,6 +844,97 @@ final class Connection
         } finally {
             $this->commit($tr);
         }
+    }
+
+    // ------------------------------------------------------------------ events
+
+    /**
+     * Listen for POST_EVENT notifications with these names (at most 15 per set; more sets may be open).
+     * See Events::wait(). The first call opens a second TCP connection to the server, to the port the
+     * server names (RemoteAuxPort in firebird.conf, random by default), so a firewall must let it through.
+     *
+     * @param list<string> $names
+     */
+    public function listen(array $names): Events
+    {
+        return new Events($this, $names);
+    }
+
+    /** @internal */
+    public function newEventId(): int
+    {
+        return ++$this->lastEventId;
+    }
+
+    /** @internal ask the server to notify about the events in $epb (an event parameter block) under request id $id */
+    public function queEvents(string $epb, int $id): void
+    {
+        if ($this->aux === null) {
+            $this->ch->write(pack('N4', self::OP_CONNECT_REQUEST, 1, $this->dbHandle(), 0));
+            [, , $address] = $this->response();
+            if (\strlen($address) < 4) {
+                throw new FirebirdException('The server did not name a port for event notifications', [335544727], -902, '08006');
+            }
+            // a sockaddr: the port is big-endian at offset 2 for both IPv4 and IPv6. Like the Firebird client,
+            // connect to the host of the main connection, not to the address the server reports (NAT).
+            $port = unpack('n', $address, 2)[1];
+            try {
+                $this->aux = new Channel($this->host, $port, $this->ioTimeout);
+            } catch (FirebirdException $e) {
+                // The server waits for the second connection and would not answer anything else meanwhile. It sent its
+                // reply before it began to wait; an abort that comes in between is lost, so give it a moment.
+                usleep(50000);
+                $this->ch->sendUrgent(pack('N', self::OP_ABORT_AUX_CONNECTION));
+                throw $e;
+            }
+        }
+        $this->ch->write(pack('N2', self::OP_QUE_EVENTS, $this->dbHandle()) . self::xdrBytes($epb) . pack('N3', 0, 0, $id));
+        $this->response();
+    }
+
+    /** @internal */
+    public function cancelEvents(int $id): void
+    {
+        unset($this->eventNotices[$id]);
+        if ($this->dbHandle === -1 || !$this->ch->isOpen()) {
+            return;
+        }
+        $this->ch->write(pack('N3', self::OP_CANCEL_EVENTS, $this->dbHandle, $id));
+        $this->response();
+    }
+
+    /**
+     * @internal Read the notifications that have arrived into $eventNotices, waiting up to $seconds for the
+     * first one (null: as long as it takes, 0: not at all). Returns whether any was read.
+     */
+    public function readEvents(?float $seconds): bool
+    {
+        $aux = $this->aux;
+        if ($aux === null || !$aux->waitReadable($seconds)) {
+            return false;
+        }
+        $got = false;
+        do {
+            $op = $aux->readInt();
+            if ($op === self::OP_DUMMY) {
+                continue;
+            }
+            if ($op !== self::OP_EVENT) {
+                $aux->close();
+                $this->aux = null;
+                throw new FirebirdException($op === self::OP_EXIT || $op === self::OP_DISCONNECT
+                    ? 'The server closed the connection for event notifications'
+                    : "Protocol error: expected an event notification, got operation $op", [335544726], -902, '08006');
+            }
+            $aux->readInt(); // database
+            $epb = $aux->readBuffer();
+            $aux->readInt(); // ast
+            $aux->readInt(); // argument
+            $id = $aux->readInt();
+            $this->eventNotices[$id] = $epb;
+            $got = true;
+        } while ($aux->waitReadable(0));
+        return $got;
     }
 
     public function ping(): bool

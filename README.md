@@ -133,8 +133,10 @@ differences listed below. Implemented and compared:
   with doubled quotes (`""T""`); this library prints `"T"`.
 - **Not implemented; these warn and return `false`:** `ibase_name_result`, `ibase_query_affected_rows`, the service
   functions (`ibase_service_attach`, `ibase_service_detach`, `ibase_backup`, `ibase_restore`, `ibase_maintain_db`,
-  `ibase_db_info`, `ibase_server_info`), user management (`ibase_add_user`, `ibase_modify_user`, `ibase_delete_user`)
-  and events (`ibase_wait_event`, `ibase_set_event_handler`, `ibase_free_event_handler`).
+  `ibase_db_info`, `ibase_server_info`) and user management (`ibase_add_user`, `ibase_modify_user`, `ibase_delete_user`).
+- Handlers set with `ibase_set_event_handler()` run when the script next calls an `ibase_*` function, not in the
+  background. A handler that returns `false` is removed. (php-firebird 6.1.1 with PHP 8.6 crashed here when it called a
+  handler, so handlers could not be compared.) `ibase_wait_event()` works as in php-firebird.
 - Not implemented: `ibase_query(IBASE_CREATE, 'CREATE DATABASE ...')`, transactions over more than one database, `IBASE_LOCK_TIMEOUT`, array columns (`IBASE_FETCH_ARRAYS`),
   the `ibase.*` php.ini settings other than the defaults for user, password, charset and database. The date formats are
   the static properties `FirebirdPure\Ibase\Runtime::$dateFormat`, `$timeFormat`, `$timestampFormat` (PHP `date()` patterns).
@@ -234,6 +236,24 @@ plain blocking read would not let the handler run until the server answered. `Co
 `CANCEL_ENABLE` make the server refuse and accept cancel requests; `CANCEL_ABORT` closes the socket at once. Cancel works
 on every supported server, with each encryption and with compression.
 
+**Events.** `listen()` registers event names (1 to 15 in a set, several sets per connection) for `POST_EVENT` in PSQL:
+
+```php
+$ev = $c->listen(['order_added', 'stock_low']);
+while (($posted = $ev->wait(30.0)) !== null) {     // seconds; without an argument, as long as it takes
+    // e.g. ['order_added' => 2]: committed posts since the last report
+}
+$ev->poll();                                       // the same without waiting; [] when there is nothing
+$ev->close();
+```
+
+Posts committed before `listen()` returns are not reported; later ones are counted even while the script does something
+else. `wait()` returns `null` when the time is up or a signal handler ran. The server sends the notifications over a
+second TCP connection to a port it picks, so behind a firewall or in Docker set `RemoteAuxPort` in `firebird.conf` and
+open that port. As with the Firebird client library, this second connection is not encrypted: event names and counts travel in
+clear text. When that connection fails, `listen()` throws and the main connection stays usable; on a heavily loaded server it
+can, rarely, hang until the server gives up waiting (3 of about 2,500 failures in a stress test), so set `timeout`.
+
 The protocol version is the highest one both sides know; `maxProtocol` (13 to 20) limits it.
 
 ## What is implemented in the protocol
@@ -244,6 +264,7 @@ The protocol version is the highest one both sides know; `maxProtocol` (13 to 20
 - Wire compression (zlib), alone and together with each encryption.
 - Scrollable cursors (protocol 18), BLOBs sent along with the rows (protocol 19), prepare flags (protocol 20).
 - Attach, create and drop a database; ping; database information.
+- Event notifications, cancel requests, statement timeouts (protocol 16).
 - Transactions with any transaction parameter block; commit and rollback, also retaining.
 - Prepare, execute, fetch in batches, row counts, `RETURNING`, procedures. Requests are sent together where the
   protocol allows it (allocate + prepare, execute + fetch), so most calls cost one round trip.
@@ -255,7 +276,7 @@ The protocol version is the highest one both sides know; `maxProtocol` (13 to 20
 ## What is not implemented
 
 - Firebird 2.5 and older (protocol below 13), Legacy_Auth, Win_Sspi and other authentication plugins.
-- Events, the services API (backup, restore, users, statistics).
+- The services API (backup, restore, users, statistics).
 - `ARRAY` columns. The batch API of Firebird 4. Idle timeouts (`setIdleTimeout`; not tested as SQL either).
 - Transactions over several databases (two-phase commit).
 - Embedded and local (non-TCP) connections. Database encryption key callbacks.
@@ -286,7 +307,7 @@ The image has PHP with `pdo_firebird` and php-firebird 6.1.1, so the comparison 
 extensions those tests are skipped and the rest still runs. Against another server set `FB_HOST`, `FB_PORT`,
 `FB_USER`, `FB_PASSWORD` and `FB_DIR` (a directory on the server where databases may be created).
 
-Result on 21 December 2026, after statement timeouts and cancel were added: the 77 tests pass with PHP 8.6.1 against
+Result on 21 December 2026, after events were added: the 88 tests pass with PHP 8.6.1 against
 Firebird 3.0.14, 4.0.7, 5.0.4 and 6.0.0.2610, and with PHP 8.1.34 against Firebird 5.0.4. The cancel tests need `ext-pcntl`
 (the test image has it); they stop a running statement from a `SIGALRM` handler, with and without compression.
 
