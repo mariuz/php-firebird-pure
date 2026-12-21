@@ -7,6 +7,7 @@ namespace FirebirdPure\Ibase;
 use FirebirdPure\BlobId;
 use FirebirdPure\Column;
 use FirebirdPure\Connection;
+use FirebirdPure\DistributedTransaction;
 use FirebirdPure\Dsn;
 use FirebirdPure\FirebirdException;
 use FirebirdPure\Service;
@@ -132,6 +133,9 @@ final class Runtime
             if ($linkOrTrans->handle === 0) {
                 throw new \TypeError('supplied resource is not a valid Firebird/InterBase transaction resource');
             }
+            if (\count($linkOrTrans->members) > 1) {
+                throw new FirebirdException('Link id is ambiguous: transaction spans multiple connections.');
+            }
             return $linkOrTrans;
         }
         $link = self::link($linkOrTrans);
@@ -175,36 +179,55 @@ final class Runtime
     public static function startTrans(array $args): Trans|false
     {
         self::reset();
+        // like the extension: each link gets the flags of the last integer before it
         $flags = 0;
-        $link = null;
+        $parts = [];
         foreach ($args as $a) {
             if ($a instanceof Link) {
-                if ($link !== null && $link !== $a) {
-                    return self::fail('ibase_trans', new \RuntimeException('Transactions over more than one database are not implemented by firebird-pure'));
-                }
-                $link = $a;
+                $parts[spl_object_id($a)] ??= [self::link($a), self::tpb($flags)];
             } elseif (\is_int($a)) {
-                $flags |= $a;
+                $flags = $a;
             }
         }
+        if (!$parts) {
+            $parts[] = [self::link(null), self::tpb($flags)];
+        }
         try {
-            $link = self::link($link);
-            $tpb = \chr(Connection::TPB_VERSION3) . \chr(($flags & IBASE_READ) ? Connection::TPB_READ : Connection::TPB_WRITE);
-            if ($flags & IBASE_COMMITTED) {
-                $tpb .= \chr(Connection::TPB_READ_COMMITTED)
-                    . \chr(($flags & IBASE_REC_NO_VERSION) ? Connection::TPB_NO_REC_VERSION : Connection::TPB_REC_VERSION);
-            } elseif ($flags & IBASE_CONSISTENCY) {
-                $tpb .= \chr(Connection::TPB_CONSISTENCY);
-            } else {
-                $tpb .= \chr(Connection::TPB_CONCURRENCY);
+            if (\count($parts) === 1) {
+                [[$link, $tpb]] = array_values($parts);
+                $tr = new Trans($link, $link->conn->startTransaction($tpb), false);
+                $link->trans[spl_object_id($tr)] = $tr;
+                return $tr;
             }
-            $tpb .= \chr(($flags & IBASE_NOWAIT) ? Connection::TPB_NOWAIT : Connection::TPB_WAIT);
-            $tr = new Trans($link, $link->conn->startTransaction($tpb), false);
-            $link->trans[spl_object_id($tr)] = $tr;
-            return $tr;
+            $dtc = new DistributedTransaction(array_values(array_map(static fn (array $p): array => [$p[0]->conn, $p[1]], $parts)));
+            $members = [];
+            foreach ($parts as $id => [$link]) {
+                $members[$id] = $m = new Trans($link, $dtc->handle($link->conn), false);
+                $link->trans[spl_object_id($m)] = $m;
+            }
+            $first = reset($members);
+            $first->members = $members;
+            $first->dtc = $dtc;
+            return $first;
         } catch (FirebirdException $e) {
             return self::fail('ibase_trans', $e);
         }
+    }
+
+    /** The parameter buffer for the flags of ibase_trans(). */
+    private static function tpb(int $flags): string
+    {
+        $tpb = \chr(Connection::TPB_VERSION3) . \chr(($flags & IBASE_READ) ? Connection::TPB_READ : Connection::TPB_WRITE);
+        if ($flags & IBASE_COMMITTED) {
+            $tpb .= \chr(Connection::TPB_READ_COMMITTED)
+                . \chr(($flags & IBASE_REC_NO_VERSION) ? Connection::TPB_NO_REC_VERSION : Connection::TPB_REC_VERSION);
+        } elseif ($flags & IBASE_CONSISTENCY) {
+            $tpb .= \chr(Connection::TPB_CONSISTENCY);
+        } else {
+            $tpb .= \chr(Connection::TPB_CONCURRENCY);
+        }
+        $tpb .= \chr(($flags & IBASE_NOWAIT) ? Connection::TPB_NOWAIT : Connection::TPB_WAIT);
+        return $tpb;
     }
 
     /** @param string $how commit, rollback, commit_ret or rollback_ret */
@@ -222,6 +245,27 @@ final class Runtime
             if ($tr === null) {
                 return true; // nothing was done in the default transaction
             }
+        }
+        if ($tr->dtc !== null) {
+            // over several links: on failure the transaction stays, so that it can be rolled back
+            try {
+                match ($how) {
+                    'commit' => $tr->dtc->commit(),
+                    'rollback' => $tr->dtc->rollback(),
+                    'commit_ret' => $tr->dtc->commitRetaining(),
+                    'rollback_ret' => $tr->dtc->rollbackRetaining(),
+                };
+            } catch (FirebirdException $e) {
+                return self::fail('ibase_' . $how, $e);
+            }
+            if (!$tr->dtc->isActive()) {
+                foreach ($tr->members as $m) {
+                    $m->finish();
+                }
+                $tr->members = [];
+                $tr->dtc = null;
+            }
+            return true;
         }
         try {
             $conn = $tr->link->conn;
@@ -258,13 +302,13 @@ final class Runtime
      */
     private static function queryArgs(array $args): array
     {
-        $ctx = null;
+        $ctx = $link = null;
         while ($args && !\is_string($args[0])) {
             $a = array_shift($args);
             if ($a instanceof Trans) {
                 $ctx = $a;
             } elseif ($a instanceof Link) {
-                $ctx ??= $a;
+                $link ??= $a;
             } elseif ($a !== null) {
                 throw new \TypeError('ibase: the first arguments must be a link, a transaction or the query');
             }
@@ -273,14 +317,23 @@ final class Runtime
             throw new \ArgumentCountError('ibase: no query given');
         }
         $sql = array_shift($args);
-        return [self::trans($ctx), $sql, $args];
+        if ($ctx !== null && $link !== null && ($ctx->members || $ctx->link !== $link)) {
+            // a transaction over several links: its part on the given link
+            $part = $ctx->members[spl_object_id($link)]
+                ?? throw new FirebirdException('The link takes no part in this transaction', [335544332], -901);
+            if ($part->handle === 0) {
+                throw new \TypeError('supplied resource is not a valid Firebird/InterBase transaction resource');
+            }
+            return [$part, $sql, $args];
+        }
+        return [self::trans($ctx ?? $link), $sql, $args];
     }
 
     public static function query(array $args): Result|int|bool
     {
         self::reset();
-        [$tr, $sql, $bind] = self::queryArgs($args);
         try {
+            [$tr, $sql, $bind] = self::queryArgs($args);
             $st = $tr->link->conn->prepare($tr->handle, $sql);
             $st->fetchBlobs = $st->fetchArrays = false;
             return self::run('ibase_query', $st, $tr, $bind, true);
@@ -292,8 +345,8 @@ final class Runtime
     public static function prepare(array $args): Query|false
     {
         self::reset();
-        [$tr, $sql] = self::queryArgs($args);
         try {
+            [$tr, $sql] = self::queryArgs($args);
             $st = $tr->link->conn->prepare($tr->handle, $sql);
             $st->fetchBlobs = $st->fetchArrays = false;
             return new Query($st, $tr);
@@ -589,8 +642,8 @@ final class Runtime
     public static function blobCreate(mixed $link = null): Blob|false
     {
         self::reset();
-        $tr = self::trans($link);
         try {
+            $tr = self::trans($link);
             $handle = $tr->link->conn->createBlob($tr->handle, $id);
             return new Blob($tr, $handle, $id, true);
         } catch (FirebirdException $e) {
@@ -601,7 +654,11 @@ final class Runtime
     public static function blobOpen(array $args): Blob|false
     {
         self::reset();
-        [$tr, $id] = self::blobArgs($args);
+        try {
+            [$tr, $id] = self::blobArgs($args);
+        } catch (FirebirdException $e) {
+            return self::fail('ibase_blob_open', $e);
+        }
         $id = self::blobId($id);
         try {
             return new Blob($tr, $tr->link->conn->openBlob($tr->handle, $id->id), $id->id, false);
@@ -676,7 +733,11 @@ final class Runtime
     public static function blobInfo(array $args): array|false
     {
         self::reset();
-        [$tr, $id] = self::blobArgs($args);
+        try {
+            [$tr, $id] = self::blobArgs($args);
+        } catch (FirebirdException $e) {
+            return self::fail('ibase_blob_info', $e);
+        }
         $id = self::blobId($id);
         $info = ['length' => 0, 'segments' => 0, 'maxSegment' => 0, 'stream' => false];
         $isNull = $id->id === "\0\0\0\0\0\0\0\0";
@@ -702,7 +763,11 @@ final class Runtime
     public static function blobEcho(array $args): bool
     {
         self::reset();
-        [$tr, $id] = self::blobArgs($args);
+        try {
+            [$tr, $id] = self::blobArgs($args);
+        } catch (FirebirdException $e) {
+            return self::fail('ibase_blob_echo', $e);
+        }
         $id = self::blobId($id);
         try {
             echo $tr->link->conn->readBlob($tr->handle, $id->id);
@@ -715,7 +780,11 @@ final class Runtime
     public static function blobImport(array $args): string|false
     {
         self::reset();
-        [$tr, $file] = self::blobArgs($args);
+        try {
+            [$tr, $file] = self::blobArgs($args);
+        } catch (FirebirdException $e) {
+            return self::fail('ibase_blob_import', $e);
+        }
         if (!\is_resource($file)) {
             throw new \TypeError('ibase_blob_import(): the file handle must be a stream');
         }

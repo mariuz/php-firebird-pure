@@ -1,5 +1,15 @@
 # Changelog
 
+## Not released yet
+
+- **Transactions over several databases**, committed in two phases: `FirebirdPure\DistributedTransaction`, and
+  `ibase_trans()` with several links. Transactions left in limbo: `Connection::limboTransactions()` and
+  `reconnectTransaction()`, and `Service::commitLimbo()`, `rollbackLimbo()`, `recoverLimbo()`. Also
+  `Connection::prepareTransaction()`, `transactionInfo()`, `transactionId()` and `$name`.
+- `ibase_trans()` gives each link the flags of the last integer before it, as php-firebird does; before, all integers were
+  combined. `ibase_query($link, $tr, ...)` with a transaction of another link now fails, as in php-firebird, instead of running
+  in the transaction's database.
+
 ## 0.3.0 (21 December 2026)
 
 - **`ARRAY` columns** are read and written as PHP arrays, in all three APIs (with the flag `IBASE_FETCH_ARRAYS` in the ibase

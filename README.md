@@ -141,7 +141,10 @@ differences listed below. Implemented and compared:
 - Handlers set with `ibase_set_event_handler()` run when the script next calls an `ibase_*` function, not in the
   background. A handler that returns `false` is removed. (php-firebird 6.1.1 with PHP 8.6 crashed here when it called a
   handler, so handlers could not be compared.) `ibase_wait_event()` works as in php-firebird.
-- Not implemented: `ibase_query(IBASE_CREATE, 'CREATE DATABASE ...')`, transactions over more than one database, `IBASE_LOCK_TIMEOUT`, 
+- `ibase_trans($link1, $link2)` starts one transaction over both databases, committed in two phases (see "Transactions over
+  several databases" below). Use it with a link: `ibase_query($link2, $tr, ...)`; with the transaction alone the call fails
+  with "Link id is ambiguous", as in php-firebird. Each link gets the flags of the last integer before it.
+- Not implemented: `ibase_query(IBASE_CREATE, 'CREATE DATABASE ...')`, `IBASE_LOCK_TIMEOUT`,
   the `ibase.*` php.ini settings other than the defaults for user, password, charset and database. The date formats are
   the static properties `FirebirdPure\Ibase\Runtime::$dateFormat`, `$timeFormat`, `$timestampFormat` (PHP `date()` patterns).
 - `ibase_get_client_version()` and its two companions return the version of this library, since there is no client library.
@@ -278,7 +281,30 @@ $s->serverVersion();  $s->databases();  $s->log();
 
 Each method waits for the end and throws when the server reports an error. `backup()`, `restore()` and `log()` take a callback
 that gets the output while the work goes on. `start()` and `output()` run the actions that have no method of their own
-(nbackup, trace, limbo transactions, user mapping); these were not tested.
+(nbackup, trace, user mapping); these were not tested.
+
+**Transactions over several databases.** `FirebirdPure\DistributedTransaction` starts a transaction on each connection and
+commits them in two phases, as `isc_start_multiple()` of fbclient does:
+
+```php
+$t = new DistributedTransaction([$c1, $c2]);        // or [$c1, [$c2, $tpb]], and a TPB for all as second argument
+$c1->executeImmediate($t->handle($c1), 'update account set balance = balance - 10 where id = 1');
+$c2->executeImmediate($t->handle($c2), 'insert into ledger values (1, -10)');
+$t->commit();                                       // prepares every part, then commits each; or $t->rollback()
+```
+
+- With `prepare()` every part is stored in the database with a description of the whole transaction: the client's host name,
+  and each database as the client named it (`Connection::$name`, "host/port:path") with its transaction id. The format is
+  fbclient's; gfix reads it (checked with `gfix -list` of Firebird 5). `$c->prepareTransaction($tr, $message)` runs the first
+  phase on a single transaction, with a message of your own.
+- A client lost after the first phase leaves its parts **in limbo**: their rows can be neither read nor changed by others.
+  `$c->limboTransactions()` lists them, and `$c->commit($c->reconnectTransaction($id))` (or `rollback`) finishes one.
+  `Service::commitLimbo()`, `rollbackLimbo()` and `recoverLimbo()` are gfix `-commit`, `-rollback` and `-two_phase`. For a
+  part with a description, gfix first attaches to every database named there through the client's host, as with fbclient;
+  that fails when the client ran on another machine than the server, and then `reconnectTransaction()` is the way.
+- Firebird 3 answers `limboTransactions()` only after the connection that prepared the transaction has gone; while it is
+  there, the call waits. Firebird 4 and later answer at once, without that transaction.
+- `commitRetaining()` and `rollbackRetaining()` work on each part in one phase, as in fbclient.
 
 **Arrays.** `ARRAY` columns are read and written as PHP arrays, in all three APIs:
 
@@ -355,7 +381,6 @@ The protocol version is the highest one both sides know; `maxProtocol` (13 to 20
 ## What is not implemented
 
 - Firebird 2.5 and older (protocol below 13), Legacy_Auth, Win_Sspi and other authentication plugins.
-- Transactions over several databases (two-phase commit).
 - Embedded and local (non-TCP) connections. Database encryption key callbacks.
 - Persistent connections and connection pooling.
 - 32-bit PHP.
@@ -366,6 +391,8 @@ The protocol version is the highest one both sides know; `maxProtocol` (13 to 20
 - Connection character sets other than `UTF8`, `NONE`, `WIN1250`, `WIN1251`, `WIN1252` and `ISO8859_1`; no multi-byte
   set except UTF8.
 - IPv6. Slow or unreliable networks; in particular, what compression gains there was not measured. Connections kept open for hours. Many connections at once.
+- Two-phase commits over servers on different machines, and gfix `-two_phase` recovery run where it can reach the client's
+  host: the tests have both databases on one server, and the client in another container.
 - Frameworks and libraries built on PDO (Doctrine DBAL, Laravel, ...). No claim is made that they work.
 - Real applications written for php-firebird.
 
@@ -384,7 +411,7 @@ The image has PHP with `pdo_firebird` and php-firebird 6.1.1, so the comparison 
 extensions those tests are skipped and the rest still runs. Against another server set `FB_HOST`, `FB_PORT`,
 `FB_USER`, `FB_PASSWORD` and `FB_DIR` (a directory on the server where databases may be created).
 
-Result on 21 December 2026, for version 0.3.0: the 128 tests pass with PHP 8.6.1 against
+Result on 21 December 2026, after two-phase commit was added (after 0.3.0): the 138 tests pass with PHP 8.6.1 against
 Firebird 3.0.14, 4.0.7, 5.0.4 and 6.0.0.2610, and with PHP 8.1.34 against Firebird 5.0.4. The cancel tests need `ext-pcntl`
 (the test image has it); they stop a running statement from a `SIGALRM` handler, with and without compression.
 

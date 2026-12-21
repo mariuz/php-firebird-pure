@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace FirebirdPure\Ibase;
 
+use FirebirdPure\DistributedTransaction;
 use FirebirdPure\Statement;
 
 /** What ibase_trans() returns; also the default transaction of a link. */
@@ -13,6 +14,11 @@ final class Trans
     public int $affected = 0;
     /** @var \WeakMap<Statement,bool> statements with a cursor open in this transaction */
     public \WeakMap $cursors;
+
+    /** @var array<int,Trans> for a transaction over several links: its part on each link, by spl_object_id() of the link */
+    public array $members = [];
+    /** For a transaction over several links: what commits it in two phases */
+    public ?DistributedTransaction $dtc = null;
 
     /** @param int $handle 0 once the transaction has ended */
     public function __construct(public Link $link, public int $handle, public bool $isDefault)

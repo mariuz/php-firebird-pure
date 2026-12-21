@@ -130,6 +130,63 @@ final class IbaseTest extends TestCase
         self::assertSame([false, 'the array column A.V needs 2 elements, 1 given'], $out['error']);
     }
 
+    /** @return array<string,mixed> the output of tests/scenarios/ibase_twophase.php */
+    private function twoPhaseScenario(bool $withExtension): array
+    {
+        $dbs = [Server::createDatabase('ib2pca'), Server::createDatabase('ib2pcb')];
+        try {
+            $php = escapeshellarg(PHP_BINARY);
+            if (!$withExtension && \extension_loaded('interbase')) {
+                $php .= ' -n';
+                foreach (['gmp', 'bcmath', 'openssl'] as $ext) {
+                    if (\extension_loaded($ext) && is_file(\ini_get('extension_dir') . "/$ext." . PHP_SHLIB_SUFFIX)) {
+                        $php .= ' -d extension=' . $ext;
+                    }
+                }
+            }
+            $cmd = $php . ' ' . escapeshellarg(\dirname(__DIR__) . '/scenarios/ibase_twophase.php') . ' '
+                . escapeshellarg(Server::name($dbs[0])) . ' ' . escapeshellarg(Server::name($dbs[1])) . ' '
+                . escapeshellarg(Server::user()) . ' ' . escapeshellarg(Server::password()) . ' 2>&1';
+            $text = (string) shell_exec($cmd);
+            $out = json_decode($text, true);
+            self::assertIsArray($out, "The scenario did not finish:\n" . substr($text, 0, 3000));
+            self::assertSame($withExtension ? 'extension' : 'pure', $out['implementation']);
+            return $out;
+        } finally {
+            foreach ($dbs as $db) {
+                Server::dropDatabase($db);
+            }
+        }
+    }
+
+    public function testTwoPhase(): void
+    {
+        if (\extension_loaded('interbase') && !\function_exists('shell_exec')) {
+            self::markTestSkipped('Needs shell_exec to run without the interbase extension');
+        }
+        $out = $this->twoPhaseScenario(false);
+        self::assertSame([1, 1, 1], [$out['insert a'], $out['insert b'], $out['execute b']]);
+        self::assertSame([1], $out['select a']);
+        self::assertSame([false, 'Link id is ambiguous: transaction spans multiple connections.'], $out['transaction alone']);
+        self::assertSame(['a' => [], 'b' => []], $out['rows before commit']);
+        self::assertTrue($out['commit']);
+        self::assertSame(['a' => [1], 'b' => [2, 3]], $out['rows after commit']);
+        self::assertSame(['a' => [1], 'b' => [2, 3]], $out['rows after rollback']);
+        self::assertSame(['a' => [1, 11], 'b' => [2, 3, 22]], $out['rows after retaining']);
+        self::assertFalse($out['write in read-only part'][0]);
+        self::assertStringContainsString('read-only', $out['write in read-only part'][1]);
+        self::assertSame([false, -803], $out['duplicate']);
+        self::assertSame(['a' => [1, 11], 'b' => [2, 3, 22, 30]], $out['rows after flags']);
+        self::assertFalse($out['wrong link']);
+        self::assertSame($out['rows after flags'], $out['rows at the end']);
+        if (\extension_loaded('interbase')) {
+            // php-firebird runs it with fbclient's own two-phase commit
+            $ext = $this->twoPhaseScenario(true);
+            unset($ext['implementation'], $out['implementation']);
+            self::assertSame($ext, $out);
+        }
+    }
+
     /** The same scenario through php-firebird and through this library must give the same results. */
     public function testSameResultsAsPhpFirebird(): void
     {

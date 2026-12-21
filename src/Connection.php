@@ -29,6 +29,9 @@ final class Connection
     private const OP_TRANSACTION = 29;
     private const OP_COMMIT = 30;
     private const OP_ROLLBACK = 31;
+    private const OP_PREPARE2 = 51;
+    private const OP_RECONNECT = 33;
+    private const OP_INFO_TRANSACTION = 42;
     private const OP_GET_SEGMENT = 36;
     private const OP_PUT_SEGMENT = 37;
     private const OP_CANCEL_BLOB = 38;
@@ -113,6 +116,11 @@ final class Connection
     public Channel $ch;
     /** Protocol version the server accepted (13 to 17) */
     public int $protocol = 0;
+    /**
+     * The database as fbclient would name it in a connection string, "host:path" or "host/port:path";
+     * DistributedTransaction stores it in the description of a two-phase commit, as fbclient does.
+     */
+    public string $name = '';
     /** Name of the wire encryption plugin in use, or null */
     public ?string $cryptPlugin = null;
     /** Name of the authentication plugin used */
@@ -196,6 +204,7 @@ final class Connection
         $host = (string) ($options['host'] ?? 'localhost');
         $port = (int) ($options['port'] ?? 3050);
         $database = (string) ($options['database'] ?? '');
+        $this->name = $host . ($port !== 3050 ? "/$port" : '') . ':' . $database;
         $user = (string) ($options['user'] ?? '');
         $password = (string) ($options['password'] ?? '');
         $this->charset = strtoupper((string) ($options['charset'] ?? 'UTF8')) ?: 'NONE';
@@ -1119,6 +1128,83 @@ final class Connection
     {
         $this->ch->write(pack('N2', self::OP_ROLLBACK_RETAINING, $tr));
         $this->response();
+    }
+
+    /**
+     * The first phase of a two-phase commit (isc_prepare_transaction2). Afterwards the transaction can only be
+     * committed or rolled back; if the connection is lost before that, it stays in limbo. $message is stored
+     * with it in RDB$TRANSACTIONS. DistributedTransaction does this for transactions over several databases.
+     */
+    public function prepareTransaction(int $tr, string $message = ''): void
+    {
+        $this->ch->write(pack('N2', self::OP_PREPARE2, $tr) . self::xdrBytes($message));
+        $this->response();
+    }
+
+    /** Raw isc_transaction_info call. */
+    public function transactionInfo(int $tr, string $items, int $bufferLength = 1024): string
+    {
+        $this->ch->write(pack('N3', self::OP_INFO_TRANSACTION, $tr, 0) . self::xdrBytes($items) . pack('N', $bufferLength));
+        return $this->response()[2];
+    }
+
+    /** The number the server gave the transaction (isc_info_tra_id), as in CURRENT_TRANSACTION. */
+    public function transactionId(int $tr): int
+    {
+        return self::infoInts($this->transactionInfo($tr, ""), 4)[0] ?? 0;
+    }
+
+    /**
+     * The ids of the transactions in limbo in this database: prepared in a two-phase commit, then neither
+     * committed nor rolled back. Finish one with reconnectTransaction(), or with Service::recoverLimbo().
+     *
+     * @return list<int>
+     */
+    public function limboTransactions(): array
+    {
+        return self::infoInts($this->databaseInfo("\x10\x01", 32767), 0x10); // isc_info_limbo
+    }
+
+    /**
+     * Take over a transaction in limbo (isc_reconnect_transaction), to commit or roll it back. The server
+     * refuses a transaction that is not in limbo.
+     *
+     * @return int transaction handle
+     */
+    public function reconnectTransaction(int $id): int
+    {
+        $bytes = $id > 0x7FFFFFFF ? pack('P', $id) : pack('V', $id);
+        $this->ch->write(pack('N2', self::OP_RECONNECT, $this->dbHandle()) . self::xdrBytes($bytes));
+        return $this->response()[0];
+    }
+
+    /**
+     * The integer values of the info items with tag $tag, in a reply of database or transaction info.
+     *
+     * @return list<int>
+     */
+    private static function infoInts(string $buf, int $tag): array
+    {
+        $values = [];
+        for ($p = 0, $n = \strlen($buf); $p + 3 <= $n;) {
+            $t = \ord($buf[$p]);
+            if ($t === 1) {
+                break;
+            }
+            if ($t === 2) {
+                throw new FirebirdException('The info reply did not fit in its buffer', [], -902);
+            }
+            $len = unpack('v', $buf, $p + 1)[1];
+            if ($t === $tag) {
+                $v = 0;
+                for ($i = $len - 1; $i >= 0; $i--) {
+                    $v = ($v << 8) | \ord($buf[$p + 3 + $i]);
+                }
+                $values[] = $v;
+            }
+            $p += 3 + $len;
+        }
+        return $values;
     }
 
     // ------------------------------------------------------------------ statements

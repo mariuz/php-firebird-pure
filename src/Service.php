@@ -426,6 +426,33 @@ final class Service
         return $this->run(self::ACTION_REPAIR, self::text(self::SPB_DBNAME, $database) . self::int(self::SPB_OPTIONS, $options));
     }
 
+    /** gfix -commit: commit a transaction in limbo (see Connection::limboTransactions()). */
+    public function commitLimbo(string $database, int $id): void
+    {
+        $this->limbo($database, 15, 49, $id); // isc_spb_rpr_commit_trans(_64)
+    }
+
+    /** gfix -rollback: roll back a transaction in limbo. */
+    public function rollbackLimbo(string $database, int $id): void
+    {
+        $this->limbo($database, 34, 50, $id); // isc_spb_rpr_rollback_trans(_64)
+    }
+
+    /**
+     * gfix -two_phase: finish a transaction in limbo the way the other parts of its two-phase commit went;
+     * the server reads the description stored with it to find them. Commits when every part is in limbo.
+     */
+    public function recoverLimbo(string $database, int $id): void
+    {
+        $this->limbo($database, 17, 51, $id); // isc_spb_rpr_recover_two_phase(_64)
+    }
+
+    private function limbo(string $database, int $tag, int $tag64, int $id): void
+    {
+        $this->run(self::ACTION_REPAIR, self::text(self::SPB_DBNAME, $database)
+            . ($id > 0x7FFFFFFF ? \chr($tag64) . pack('P', $id) : self::int($tag, $id)));
+    }
+
     /** Check a database while others use it; returns the report. */
     public function validateOnline(string $database): string
     {
