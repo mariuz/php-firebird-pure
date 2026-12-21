@@ -1,10 +1,12 @@
 # Changelog
 
-## Not released yet
+## 0.3.0 (21 December 2026)
 
 - **`ARRAY` columns** are read and written as PHP arrays, in all three APIs (with the flag `IBASE_FETCH_ARRAYS` in the ibase
   functions). Before, the low-level and PDO APIs returned the 8 raw bytes of the array's id; set `Statement::$fetchArrays` to
-  false to get the id, now as a `BlobId`.
+  false to get the id, now as a `BlobId`. The Firebird 6 snapshot 6.0.0.2610 cannot read arrays with more than 360 bytes of data,
+  with any client.
+- **Idle timeouts** (`Connection::setIdleTimeout()`, Firebird 4 and later), also as an option of `FirebirdPure\PDO`.
 
 ## 0.2.0 (21 December 2026)
 

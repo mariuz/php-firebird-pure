@@ -181,6 +181,8 @@ final class Connection
      *  - timeout: seconds for connecting and for every read (default: none)
      *  - statementTimeout: milliseconds any statement may run before the server stops it (Firebird 4+),
      *    see setStatementTimeout(); Statement::$timeout sets it for one statement
+     *  - idleTimeout: seconds without a request after which the server ends the connection (Firebird 4+),
+     *    see setIdleTimeout()
      *  - create: true to create the database instead of attaching; pageSize (default 8192)
      *  - timeZone: session time zone (Firebird 4+)
      *  - nativeTypes: false (default) asks a Firebird 4+ server to send DECFLOAT as VARCHAR and the
@@ -239,6 +241,9 @@ final class Connection
             $this->attach($database, $user, $authData, $options);
             if (!empty($options['statementTimeout'])) {
                 $this->setStatementTimeout((int) $options['statementTimeout']);
+            }
+            if (!empty($options['idleTimeout'])) {
+                $this->setIdleTimeout((int) $options['idleTimeout']);
             }
         } catch (\Throwable $e) {
             $this->ch->close();
@@ -903,6 +908,27 @@ final class Connection
         $tr = $this->startTransaction();
         try {
             $this->executeImmediate($tr, "SET STATEMENT TIMEOUT $milliseconds MILLISECOND");
+        } finally {
+            $this->commit($tr);
+        }
+    }
+
+    /**
+     * Let the server end this connection when it gets no request for $seconds (0: no limit), with SET SESSION
+     * IDLE TIMEOUT. An open transaction is rolled back. The next request then fails with GDS codes 335544856 and
+     * 335545131 ("Idle timeout expired"), and a new Connection is needed. Firebird 4 and later.
+     */
+    public function setIdleTimeout(int $seconds): void
+    {
+        if ($this->protocol < 16) {
+            throw new FirebirdException('Idle timeouts need Firebird 4 or later', [335544378], -901, '0A000');
+        }
+        if ($seconds < 0 || $seconds > 0x7FFFFFFF) {
+            throw new \InvalidArgumentException('The timeout must be between 0 and 2147483647 seconds');
+        }
+        $tr = $this->startTransaction();
+        try {
+            $this->executeImmediate($tr, "SET SESSION IDLE TIMEOUT $seconds SECOND");
         } finally {
             $this->commit($tr);
         }

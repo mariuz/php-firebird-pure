@@ -35,6 +35,7 @@ $features = [
     ['area' => 'SQL and types', 'feature' => 'ARRAY columns', 'status' => 'yes', 'note' => 'whole arrays, as PHP arrays'],
     ['area' => 'SQL and types', 'feature' => 'Batch API', 'status' => 'yes', 'note' => 'Firebird 4 and later; low-level API only'],
     ['area' => 'SQL and types', 'feature' => 'Statement timeouts', 'status' => 'yes', 'note' => 'Firebird 4 and later'],
+    ['area' => 'SQL and types', 'feature' => 'Idle timeouts', 'status' => 'yes', 'note' => 'Firebird 4 and later'],
     ['area' => 'SQL and types', 'feature' => 'Cancelling a running statement', 'status' => 'yes', 'note' => 'from a signal handler (ext-pcntl)'],
     ['area' => 'SQL and types', 'feature' => 'Events (POST_EVENT)', 'status' => 'yes', 'note' => 'needs a second TCP connection to the server'],
     ['area' => 'SQL and types', 'feature' => 'Services API (backup, restore, users, statistics)', 'status' => 'yes', 'note' => 'nbackup, trace and limbo transactions not tested'],

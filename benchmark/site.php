@@ -84,7 +84,18 @@ $releases = [];
 foreach (glob(rtrim($dataDir, '/') . '/*', GLOB_ONLYDIR) ?: [] as $dir) {
     $version = basename($dir);
     $meta = json_decode((string) @file_get_contents("$dir/meta.json"), true) ?: ['version' => $version];
-    $features = json_decode((string) @file_get_contents("$dir/features.json"), true) ?: [];
+    $features = [];
+    foreach (json_decode((string) @file_get_contents("$dir/features.json"), true) ?: [] as $f) {
+        // features renamed or split since that release, so that each has one row
+        $names = [
+            'Batch API of Firebird 4' => ['Batch API'],
+            'Events' => ['Events (POST_EVENT)'],
+            'Statement timeouts, cancelling a statement' => ['Statement timeouts', 'Cancelling a running statement'],
+        ][$f['feature']] ?? [$f['feature']];
+        foreach ($names as $name) {
+            $features[] = ['feature' => $name] + $f;
+        }
+    }
     $runs = [];
     foreach (glob("$dir/fb*.json") ?: [] as $file) {
         $r = json_decode((string) file_get_contents($file), true);

@@ -94,7 +94,7 @@ value for value and type for type. That covers:
 - Message texts come from a table built into this library (Firebird 5.0.4 texts, plus codes that are new in
   Firebird 6). A server with newer or translated messages does not change them.
 - Extra connection options, given by name in the options array: `wireCrypt`, `cryptPlugin`, `authPlugin`,
-  `timeout`, `timeZone`, `wireCompression`, `inlineBlobSize`, `maxProtocol`, `statementTimeout`. `$db->getConnection()` returns the low-level connection.
+  `timeout`, `timeZone`, `wireCompression`, `inlineBlobSize`, `maxProtocol`, `statementTimeout`, `idleTimeout`. `$db->getConnection()` returns the low-level connection.
 - The `pdo_firebird` of PHP 8.3 and older was not compared: it behaves differently in places, transactions for
   example. This class follows the newer one on every PHP version.
 
@@ -162,7 +162,7 @@ $c->close();
 
 Connection options: `host`, `port`, `database`, `user`, `password`, `role`, `charset` (default `UTF8`),
 `wireCrypt` (see below), `cryptPlugin` (`ChaCha64`, `ChaCha`, `Arc4`), `authPlugin` (`Srp256`, `Srp`),
-`wireCompression`, `inlineBlobSize`, `maxProtocol`, `statementTimeout` (see below), `timeout`, `timeZone`, `create`, `pageSize`, `nativeTypes`. Errors are `FirebirdPure\FirebirdException`s with
+`wireCompression`, `inlineBlobSize`, `maxProtocol`, `statementTimeout`, `idleTimeout` (see below), `timeout`, `timeZone`, `create`, `pageSize`, `nativeTypes`. Errors are `FirebirdPure\FirebirdException`s with
 `sqlState`, `sqlCode` and `gdsCodes`.
 
 **Encryption.** By default the session is encrypted when the server offers it, and is **in clear when the server has
@@ -223,6 +223,10 @@ $st->timeout = 5000;                      // milliseconds, this statement only
 $c->setStatementTimeout(30000);           // every statement of the connection (SET STATEMENT TIMEOUT); 0 switches it off
 new Connection([... , 'statementTimeout' => 30000]);   // the same as an option; FirebirdPure\PDO takes it too
 ```
+
+**Idle timeouts** (Firebird 4 and later). `$c->setIdleTimeout(600)`, or the option `'idleTimeout' => 600`, lets the server end the
+connection after that many seconds without a request; `0` switches it off. An open transaction is rolled back. The next request
+fails with GDS codes 335544856 and 335545131 ("Idle timeout expired"), and a new connection is needed.
 
 **Cancel.** `$c->cancel()` stops what the server is doing for the connection; the statement fails with GDS code 335544794
 ("operation was cancelled"), and the connection and its transaction stay usable. PHP runs one thing at a time, so call it from
@@ -336,7 +340,7 @@ The protocol version is the highest one both sides know; `maxProtocol` (13 to 20
 - Wire compression (zlib), alone and together with each encryption.
 - Scrollable cursors (protocol 18), BLOBs sent along with the rows (protocol 19), prepare flags (protocol 20).
 - Attach, create and drop a database; ping; database information.
-- Event notifications, cancel requests, statement timeouts (protocol 16).
+- Event notifications, cancel requests, statement timeouts (protocol 16), idle timeouts (as SQL).
 - Batches (protocols 16 and 17), with BLOBs.
 - The services API, also with backup data sent to and from the client.
 - Transactions with any transaction parameter block; commit and rollback, also retaining.
@@ -351,7 +355,6 @@ The protocol version is the highest one both sides know; `maxProtocol` (13 to 20
 ## What is not implemented
 
 - Firebird 2.5 and older (protocol below 13), Legacy_Auth, Win_Sspi and other authentication plugins.
-- Idle timeouts (`setIdleTimeout`; not tested as SQL either).
 - Transactions over several databases (two-phase commit).
 - Embedded and local (non-TCP) connections. Database encryption key callbacks.
 - Persistent connections and connection pooling.
@@ -381,7 +384,7 @@ The image has PHP with `pdo_firebird` and php-firebird 6.1.1, so the comparison 
 extensions those tests are skipped and the rest still runs. Against another server set `FB_HOST`, `FB_PORT`,
 `FB_USER`, `FB_PASSWORD` and `FB_DIR` (a directory on the server where databases may be created).
 
-Result on 21 December 2026, after array columns were added: the 127 tests pass with PHP 8.6.1 against
+Result on 21 December 2026, for version 0.3.0: the 128 tests pass with PHP 8.6.1 against
 Firebird 3.0.14, 4.0.7, 5.0.4 and 6.0.0.2610, and with PHP 8.1.34 against Firebird 5.0.4. The cancel tests need `ext-pcntl`
 (the test image has it); they stop a running statement from a `SIGALRM` handler, with and without compression.
 

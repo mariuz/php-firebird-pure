@@ -14,7 +14,7 @@ namespace FirebirdPure;
  */
 class PDO extends \PDO
 {
-    public const VERSION = '0.2.0';
+    public const VERSION = '0.3.0';
 
     // The attributes and values of Pdo\Firebird, with the same numbers
     public const ATTR_DATE_FORMAT = 1000;
@@ -69,7 +69,7 @@ class PDO extends \PDO
             'charset' => $parts['charset'] ?? 'NONE',
             'role' => $parts['role'] ?? '',
         ];
-        foreach (['wireCrypt', 'timeout', 'cryptPlugin', 'authPlugin', 'timeZone', 'wireCompression', 'inlineBlobSize', 'maxProtocol', 'statementTimeout'] as $k) {
+        foreach (['wireCrypt', 'timeout', 'cryptPlugin', 'authPlugin', 'timeZone', 'wireCompression', 'inlineBlobSize', 'maxProtocol', 'statementTimeout', 'idleTimeout'] as $k) {
             if (\array_key_exists($k, $options)) {
                 $connOptions[$k] = $options[$k];
                 unset($options[$k]);

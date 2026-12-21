@@ -10,7 +10,7 @@ use FirebirdPure\PDO;
 use FirebirdPure\Tests\Support\Server;
 use PHPUnit\Framework\TestCase;
 
-/** Statement timeouts (Firebird 4+) and Connection::cancel(). */
+/** Statement and idle timeouts (Firebird 4+) and Connection::cancel(). */
 final class CancelTest extends TestCase
 {
     /** Runs for tens of seconds unless it is stopped; the work happens in the first fetch. */
@@ -125,6 +125,54 @@ final class CancelTest extends TestCase
             self::assertStringContainsString('Attachment level timeout expired', $e->getMessage());
         }
         self::assertSame(1, (int) $pdo->query('select 1 from rdb$database')->fetchColumn());
+    }
+
+    public function testIdleTimeout(): void
+    {
+        $c = new Connection(Server::options(self::$db));
+        if ($c->protocol < 16) {
+            try {
+                $c->setIdleTimeout(1);
+                self::fail('no exception');
+            } catch (FirebirdException $e) {
+                self::assertSame('0A000', $e->sqlState);
+            }
+            self::assertSame([1], self::selectOne($c, $c->startTransaction()));
+            $c->close();
+            self::markTestSkipped('Idle timeouts need Firebird 4; checked that they are refused');
+        }
+        $value = static function (Connection $c): string {
+            $tr = $c->startTransaction();
+            $st = $c->prepare($tr, "select rdb\$get_context('SYSTEM', 'SESSION_IDLE_TIMEOUT') from rdb\$database");
+            $st->execute($tr);
+            [$v] = $st->fetch();
+            $c->commit($tr);
+            return $v;
+        };
+        // the largest value is accepted, and 0 switches it off again
+        $c->setIdleTimeout(0x7FFFFFFF);
+        self::assertSame('2147483647', $value($c));
+        $c->setIdleTimeout(1);
+        $c->setIdleTimeout(0);
+        $limited = new Connection(Server::options(self::$db, ['idleTimeout' => 1]));
+        self::assertSame('1', $value($limited));
+        $pdo = new PDO('firebird:dbname=' . Server::name(self::$db) . ';charset=UTF8', Server::user(), Server::password(), ['idleTimeout' => 1]);
+        sleep(3);
+        self::assertSame('0', $value($c), 'without a limit the connection lives on');
+        $c->close();
+        try {
+            $limited->startTransaction();
+            self::fail('the connection is still alive');
+        } catch (FirebirdException $e) {
+            self::assertSame([335544856, 335545131], $e->gdsCodes, $e->getMessage());
+        }
+        $limited->close();
+        try {
+            $pdo->query('select 1 from rdb$database')->fetch();
+            self::fail('the PDO connection is still alive');
+        } catch (\PDOException $e) {
+            self::assertStringContainsString('Idle timeout expired', $e->getMessage());
+        }
     }
 
     public static function cancelOptions(): array
