@@ -15,7 +15,7 @@ use PHPUnit\Framework\TestCase;
 final class IbaseTest extends TestCase
 {
     /** @return array<string,mixed> */
-    private function scenario(bool $withExtension): array
+    private function scenario(bool $withExtension, string $file = 'ibase.php'): array
     {
         $db = Server::createDatabase('ibase');
         try {
@@ -29,7 +29,7 @@ final class IbaseTest extends TestCase
                     }
                 }
             }
-            $cmd = $php . ' ' . escapeshellarg(\dirname(__DIR__) . '/scenarios/ibase.php') . ' ' . escapeshellarg(Server::name($db)) . ' '
+            $cmd = $php . ' ' . escapeshellarg(\dirname(__DIR__) . '/scenarios/' . $file) . ' ' . escapeshellarg(Server::name($db)) . ' '
                 . escapeshellarg(Server::user()) . ' ' . escapeshellarg(Server::password()) . ' ' . Server::major() . ' 2>&1';
             $text = (string) shell_exec($cmd);
             $out = json_decode($text, true);
@@ -117,6 +117,17 @@ final class IbaseTest extends TestCase
             self::assertSame('170141183460469231731687303715884105727', $out['firebird 4 types'][0]['I128']);
             self::assertSame('2026-12-20 18:45:01 Europe/Bucharest', $out['firebird 4 types'][0]['TSTZ']);
         }
+    }
+
+    public function testArrays(): void
+    {
+        $out = $this->scenario(false, 'ibase_arrays.php');
+        self::assertSame([1, 1], [$out['query'], $out['execute']]);
+        self::assertSame([[1 => 1, 2 => 2], 'blob'], $out['row']);
+        self::assertSame(['V' => [1 => 3, 2 => 4], 'B' => null], $out['assoc']);
+        self::assertSame(1, $out['id']);
+        self::assertSame([[1 => 1, 2 => 2]], $out['copied by id']);
+        self::assertSame([false, 'the array column A.V needs 2 elements, 1 given'], $out['error']);
     }
 
     /** The same scenario through php-firebird and through this library must give the same results. */

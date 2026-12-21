@@ -45,6 +45,8 @@ final class Column
     public bool $nullable = true;
     public string $name = '';
     public string $relation = '';
+    /** Schema of the table (Firebird 6); empty before */
+    public string $schema = '';
     public string $owner = '';
     public string $alias = '';
 

@@ -32,7 +32,7 @@ $features = [
     ['area' => 'SQL and types', 'feature' => 'Transactions over several databases (two-phase commit)', 'status' => 'no'],
     ['area' => 'SQL and types', 'feature' => 'BLOBs: write, read, information, as parameters and columns', 'status' => 'yes'],
     ['area' => 'SQL and types', 'feature' => 'INT128, DECFLOAT, WITH TIME ZONE types (Firebird 4)', 'status' => 'yes', 'note' => 'DECFLOAT as text'],
-    ['area' => 'SQL and types', 'feature' => 'ARRAY columns', 'status' => 'no'],
+    ['area' => 'SQL and types', 'feature' => 'ARRAY columns', 'status' => 'yes', 'note' => 'whole arrays, as PHP arrays'],
     ['area' => 'SQL and types', 'feature' => 'Batch API', 'status' => 'yes', 'note' => 'Firebird 4 and later; low-level API only'],
     ['area' => 'SQL and types', 'feature' => 'Statement timeouts', 'status' => 'yes', 'note' => 'Firebird 4 and later'],
     ['area' => 'SQL and types', 'feature' => 'Cancelling a running statement', 'status' => 'yes', 'note' => 'from a signal handler (ext-pcntl)'],

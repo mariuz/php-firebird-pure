@@ -83,6 +83,8 @@ value for value and type for type. That covers:
   `Pdo\Firebird::getApiVersion()`. `lastInsertId()` fails with `IM001`, as it does in `pdo_firebird`.
 - With `ATTR_AUTOCOMMIT` switched off, this class starts a transaction when the first statement needs one.
   `pdo_firebird` has none until `beginTransaction()` is called.
+- `ARRAY` columns are read and written as PHP arrays, see [Arrays](#low-level-api). `pdo_firebird`
+  cannot write them ("Cannot bind to array field") and returned `null` for a stored one.
 - Scrollable cursors work here with Firebird 5 and later: `prepare($sql, [PDO::ATTR_CURSOR => PDO::CURSOR_SCROLL])`, then
   `fetch($mode, PDO::FETCH_ORI_PRIOR)` and the other `FETCH_ORI_*` constants. With an older server `prepare` fails.
   This was not compared with `pdo_firebird`. Without `CURSOR_SCROLL` the orientation is ignored.
@@ -118,7 +120,7 @@ differences listed below. Implemented and compared:
 |---|---|
 | `ibase_connect`, `ibase_pconnect`, `ibase_close`, `ibase_drop_db` | The same arguments give the same link. `ibase_pconnect` is `ibase_connect`: there are no persistent links. The `buffers`, `dialect` (always 3) and `sync` arguments are ignored. |
 | `ibase_query`, `ibase_prepare`, `ibase_execute`, `ibase_free_query`, `ibase_free_result` | Return values as in the extension: `true` for DDL, the number of rows for DML that changed rows, a result for statements that return rows, `false` and a warning on error. |
-| `ibase_fetch_row`, `ibase_fetch_assoc`, `ibase_fetch_object` | Flags `IBASE_TEXT` / `IBASE_FETCH_BLOBS` and `IBASE_UNIXTIME`. |
+| `ibase_fetch_row`, `ibase_fetch_assoc`, `ibase_fetch_object` | Flags `IBASE_TEXT` / `IBASE_FETCH_BLOBS`, `IBASE_UNIXTIME` and (not compared) `IBASE_FETCH_ARRAYS`. |
 | `ibase_num_fields`, `ibase_num_params`, `ibase_field_info`, `ibase_param_info`, `ibase_affected_rows` | |
 | `ibase_trans`, `ibase_commit`, `ibase_rollback`, `ibase_commit_ret`, `ibase_rollback_ret` | Flags `IBASE_READ`, `IBASE_WRITE`, `IBASE_COMMITTED`, `IBASE_CONSISTENCY`, `IBASE_CONCURRENCY`, `IBASE_REC_VERSION`, `IBASE_REC_NO_VERSION`, `IBASE_WAIT`, `IBASE_NOWAIT`. One database per transaction. |
 | `ibase_blob_create`, `ibase_blob_add`, `ibase_blob_close`, `ibase_blob_cancel`, `ibase_blob_open`, `ibase_blob_get`, `ibase_blob_info`, `ibase_blob_echo`, `ibase_blob_import` | BLOB ids are the same `0x…` strings. |
@@ -134,10 +136,12 @@ differences listed below. Implemented and compared:
 - `ibase_restore()` takes the backup file first and the database second, as documented. php-firebird 6.1.1 mixes the two
   up: there a restore only works with the arguments swapped, so code written that way has to change.
 - **Not implemented; these warn and return `false`:** `ibase_name_result` and `ibase_query_affected_rows`.
+- `ARRAY` columns work here: PHP arrays as parameters, and with the flag `IBASE_FETCH_ARRAYS` as results (without it you get
+  the id, a `0x…` string). php-firebird 6.1.1 stops with a fatal error ("SQL_ARRAY type is not supported").
 - Handlers set with `ibase_set_event_handler()` run when the script next calls an `ibase_*` function, not in the
   background. A handler that returns `false` is removed. (php-firebird 6.1.1 with PHP 8.6 crashed here when it called a
   handler, so handlers could not be compared.) `ibase_wait_event()` works as in php-firebird.
-- Not implemented: `ibase_query(IBASE_CREATE, 'CREATE DATABASE ...')`, transactions over more than one database, `IBASE_LOCK_TIMEOUT`, array columns (`IBASE_FETCH_ARRAYS`),
+- Not implemented: `ibase_query(IBASE_CREATE, 'CREATE DATABASE ...')`, transactions over more than one database, `IBASE_LOCK_TIMEOUT`, 
   the `ibase.*` php.ini settings other than the defaults for user, password, charset and database. The date formats are
   the static properties `FirebirdPure\Ibase\Runtime::$dateFormat`, `$timeFormat`, `$timestampFormat` (PHP `date()` patterns).
 - `ibase_get_client_version()` and its two companions return the version of this library, since there is no client library.
@@ -272,6 +276,26 @@ Each method waits for the end and throws when the server reports an error. `back
 that gets the output while the work goes on. `start()` and `output()` run the actions that have no method of their own
 (nbackup, trace, limbo transactions, user mapping); these were not tested.
 
+**Arrays.** `ARRAY` columns are read and written as PHP arrays, in all three APIs:
+
+```php
+$c->executeImmediate($tr, 'create table stock (id integer, month_qty integer[12], grid numeric(9,2)[0:1, 3])');  // then commit
+$st = $c->prepare($tr, 'insert into stock values (?, ?, ?)');
+$st->execute($tr, [1, [5, 0, 3, 1, 1, 0, 0, 2, 4, 4, 6, 9], [['1.50', 2, 3], [4, 5, 6]]]);
+// reading gives the subscripts of Firebird as keys: $row[1] is [1 => 5, 2 => 0, ...], $row[2] is [0 => [1 => '1.50', ...], 1 => [...]]
+```
+
+- An array to be written needs all its elements, as lists or with Firebird's subscripts as keys. Firebird has no `NULL` inside
+  arrays; a whole array can be `NULL`. To change one element, read the array, change it and write it back.
+- Elements have the PHP types of plain columns with the same element type. Binary strings (`VARCHAR ... CHARACTER SET OCTETS`)
+  lose zero bytes at their end, and ones containing zero bytes can be stored only when all elements have the same length;
+  text with zero bytes is refused. The protocol has no better form for these.
+- Each array takes a round trip, and the first one of a prepared statement another to look up its type in the system tables. With
+  `$st->fetchArrays = false` you get `BlobId` objects, which `$st->readArray($column, $id)` reads.
+- Arrays work through views and derived tables. Firebird itself refuses them in `UNION` and `COALESCE`. Batches refuse arrays.
+- **Firebird 6 snapshot 6.0.0.2610 cannot read arrays with more than 360 bytes of data** (90 integers; a little less with
+  several dimensions): it stores them, and then answers "null or invalid array" to every client, the C library included.
+
 **Batches** (Firebird 4 and later). One statement for many rows, sent together and run in one go:
 
 ```php
@@ -319,6 +343,7 @@ The protocol version is the highest one both sides know; `maxProtocol` (13 to 20
 - Prepare, execute, fetch in batches, row counts, `RETURNING`, procedures. Requests are sent together where the
   protocol allows it (allocate + prepare, execute + fetch), so most calls cost one round trip.
 - BLOBs: create, write in segments, read, information; also as parameters and column values.
+- Arrays: whole arrays, read and written. Parts of an array (slices) only through SQL, one element at a time.
 - Types: `SMALLINT`, `INTEGER`, `BIGINT`, `INT128`, `NUMERIC`/`DECIMAL` of any precision, `FLOAT`, `DOUBLE PRECISION`,
   `CHAR`, `VARCHAR`, `DATE`, `TIME`, `TIMESTAMP`, `BOOLEAN`, `BLOB`, `TIME`/`TIMESTAMP WITH TIME ZONE`.
   `DECFLOAT` is read and written as text (the server is asked to convert it).
@@ -326,7 +351,7 @@ The protocol version is the highest one both sides know; `maxProtocol` (13 to 20
 ## What is not implemented
 
 - Firebird 2.5 and older (protocol below 13), Legacy_Auth, Win_Sspi and other authentication plugins.
-- `ARRAY` columns. Idle timeouts (`setIdleTimeout`; not tested as SQL either).
+- Idle timeouts (`setIdleTimeout`; not tested as SQL either).
 - Transactions over several databases (two-phase commit).
 - Embedded and local (non-TCP) connections. Database encryption key callbacks.
 - Persistent connections and connection pooling.
@@ -356,7 +381,7 @@ The image has PHP with `pdo_firebird` and php-firebird 6.1.1, so the comparison 
 extensions those tests are skipped and the rest still runs. Against another server set `FB_HOST`, `FB_PORT`,
 `FB_USER`, `FB_PASSWORD` and `FB_DIR` (a directory on the server where databases may be created).
 
-Result on 21 December 2026, for version 0.2.0: the 114 tests pass with PHP 8.6.1 against
+Result on 21 December 2026, after array columns were added: the 127 tests pass with PHP 8.6.1 against
 Firebird 3.0.14, 4.0.7, 5.0.4 and 6.0.0.2610, and with PHP 8.1.34 against Firebird 5.0.4. The cancel tests need `ext-pcntl`
 (the test image has it); they stop a running statement from a `SIGALRM` handler, with and without compression.
 

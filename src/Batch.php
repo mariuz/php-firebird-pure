@@ -155,6 +155,8 @@ final class Batch
         foreach (array_values($this->st->params) as $i => $p) {
             $limit = 0;
             switch ($p->type) {
+                case Column::SQL_ARRAY:
+                    throw new FirebirdException('A batch cannot store arrays (parameter ' . ($i + 1) . '); use Statement::execute()', [335544378], -901, '0A000');
                 case Column::SQL_BLOB:
                     $kind = self::K_BLOB;
                     $blr .= $p->blobBlr();

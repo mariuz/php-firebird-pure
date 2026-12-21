@@ -282,7 +282,7 @@ final class Runtime
         [$tr, $sql, $bind] = self::queryArgs($args);
         try {
             $st = $tr->link->conn->prepare($tr->handle, $sql);
-            $st->fetchBlobs = false;
+            $st->fetchBlobs = $st->fetchArrays = false;
             return self::run('ibase_query', $st, $tr, $bind, true);
         } catch (FirebirdException $e) {
             return self::fail('ibase_query', $e);
@@ -295,7 +295,7 @@ final class Runtime
         [$tr, $sql] = self::queryArgs($args);
         try {
             $st = $tr->link->conn->prepare($tr->handle, $sql);
-            $st->fetchBlobs = false;
+            $st->fetchBlobs = $st->fetchArrays = false;
             return new Query($st, $tr);
         } catch (FirebirdException $e) {
             return self::fail('ibase_prepare', $e);
@@ -333,7 +333,7 @@ final class Runtime
         $values = [];
         foreach ($st->params as $i => $p) {
             $v = $bind[$i];
-            if ($p->type === Column::SQL_BLOB && \is_string($v) && \strlen($v) === 18 && preg_match('/^0x[0-9a-fA-F]{16}$/', $v)) {
+            if (($p->type === Column::SQL_BLOB || $p->type === Column::SQL_ARRAY) && \is_string($v) && \strlen($v) === 18 && preg_match('/^0x[0-9a-fA-F]{16}$/', $v)) {
                 $v = BlobId::fromString($v);
             }
             $values[] = $v;
@@ -428,6 +428,9 @@ final class Runtime
                             ? ($v->data ?? $result->trans->link->conn->readBlob($result->trans->handle, $v->id))
                             : (string) $v;
                         break;
+                    case 'a':
+                        $row[$i] = ($flags & IBASE_FETCH_ARRAYS) ? $result->st->readArray($i, $v) : (string) $v;
+                        break;
                     case 's':
                         if ($flags & IBASE_UNIXTIME) {
                             $row[$i] = (int) strtotime($v);
@@ -465,6 +468,9 @@ final class Runtime
             switch ($c->type) {
                 case Column::SQL_BLOB:
                     $out[$i] = 'b';
+                    break;
+                case Column::SQL_ARRAY:
+                    $out[$i] = 'a';
                     break;
                 case Column::SQL_TIMESTAMP:
                     $out[$i] = 's';

@@ -1,5 +1,11 @@
 # Changelog
 
+## Not released yet
+
+- **`ARRAY` columns** are read and written as PHP arrays, in all three APIs (with the flag `IBASE_FETCH_ARRAYS` in the ibase
+  functions). Before, the low-level and PDO APIs returned the 8 raw bytes of the array's id; set `Statement::$fetchArrays` to
+  false to get the id, now as a `BlobId`.
+
 ## 0.2.0 (21 December 2026)
 
 New, in the low-level API unless noted:

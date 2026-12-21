@@ -37,6 +37,9 @@ final class Connection
     private const OP_INFO_BLOB = 43;
     private const OP_COMMIT_RETAINING = 50;
     private const OP_OPEN_BLOB2 = 56;
+    private const OP_GET_SLICE = 58;
+    private const OP_PUT_SLICE = 59;
+    private const OP_SLICE = 60;
     private const OP_CREATE_BLOB2 = 57;
     private const OP_DUMMY = 71;
     private const OP_DROP_DATABASE = 81;
@@ -1222,6 +1225,66 @@ final class Connection
         } finally {
             $st->free();
         }
+    }
+
+    // ------------------------------------------------------------------ arrays
+
+    /**
+     * Read elements of an array.
+     *
+     * @internal
+     * @param string $sdl which elements, and in which format
+     * @param int $count number of elements
+     * @param int $size bytes of one element in the memory of the server
+     * @param int $wire bytes of one element on the wire; 0: strings, each with its length
+     * @return string|list<string> the bytes of the elements, or the strings. Elements at the end of the array
+     *                             that were never stored are missing
+     */
+    public function getSlice(int $tr, string $id, string $sdl, int $count, int $size, int $wire): string|array
+    {
+        $ch = $this->ch;
+        $ch->write(pack('N2', self::OP_GET_SLICE, $tr) . $id . pack('N', self::sliceLength($count, $size)) . self::xdrBytes($sdl) . "\0\0\0\0\0\0\0\0");
+        $op = $this->nextOp();
+        if ($op !== self::OP_SLICE) {
+            if ($op === self::OP_RESPONSE) {
+                $this->parseResponse();
+            }
+            $ch->close();
+            throw new FirebirdException("Protocol error: unexpected operation $op after op_get_slice");
+        }
+        $ch->readInt();
+        $n = intdiv($ch->readInt(), $size);
+        if ($wire > 0) {
+            return $n > 0 ? $ch->readBytes($n * $wire) : '';
+        }
+        $out = [];
+        for ($i = 0; $i < $n; $i++) {
+            $out[] = $ch->readBuffer();
+        }
+        return $out;
+    }
+
+    /**
+     * Store the elements of a new array; returns its 8-byte id.
+     *
+     * @internal
+     * @param int $length bytes of all elements in the memory of the server
+     * @param string $data the elements as they go over the wire
+     */
+    public function putSlice(int $tr, string $sdl, int $length, string $data): string
+    {
+        $length = self::sliceLength($length, 1);
+        $this->ch->write(pack('N2', self::OP_PUT_SLICE, $tr) . "\0\0\0\0\0\0\0\0" . pack('N', $length) . self::xdrBytes($sdl)
+            . pack('N2', 0, $length) . $data);
+        return $this->response()[1];
+    }
+
+    private static function sliceLength(int $count, int $size): int
+    {
+        if ($count * $size > 0x7FFFFFFF) {
+            throw new FirebirdException('The array is larger than 2 GB in the format needed to transfer it', [335544378], -901, '0A000');
+        }
+        return $count * $size;
     }
 
     // ------------------------------------------------------------------ BLOBs

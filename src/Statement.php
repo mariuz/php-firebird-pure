@@ -75,6 +75,8 @@ final class Statement
     private const K_TIME_TZ = 17;
 
     private const DESCRIBE = "\x07\x09\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x08";
+    /** the same with the schema of the table, which Firebird 6 knows */
+    private const DESCRIBE_6 = "\x07\x09\x0b\x0c\x0d\x0e\x0f\x10\x21\x11\x12\x13\x08";
 
     public string $sql;
     /** One of the TYPE_* constants */
@@ -85,6 +87,11 @@ final class Statement
     public array $params = [];
     /** Return BLOB columns as their content (true) or as BlobId objects (false) */
     public bool $fetchBlobs = true;
+    /**
+     * Return ARRAY columns as PHP arrays, whose keys are the subscripts in Firebird (true), or as BlobId objects
+     * holding the id of the array (false). Reading an array costs a round trip.
+     */
+    public bool $fetchArrays = true;
     /** Number of sub-second digits in TIME and TIMESTAMP strings (0 to 4) */
     public int $fractionDigits = 0;
     /** Rows asked for in one op_fetch */
@@ -123,6 +130,12 @@ final class Statement
     private array $extra = [];
     /** @var int[] indexes of BLOB columns */
     private array $blobCols = [];
+    /** @var int[] indexes of ARRAY columns */
+    private array $arrayCols = [];
+    /** @var array<int,ArrayType> types of ARRAY columns, looked up when first needed */
+    private array $columnArrays = [];
+    /** @var array<int,ArrayType> types of ARRAY parameters */
+    private array $paramArrays = [];
     private int $nullBytes = 0;
     private int $nullAligned = 0;
     /** @var array<int,string> */
@@ -145,7 +158,8 @@ final class Statement
         }
         $ch = $conn->ch;
         $n = \strlen($sql);
-        $items = "\x15" . "\x04" . self::DESCRIBE . "\x05" . self::DESCRIBE;
+        $describe = $conn->protocol >= 20 ? self::DESCRIBE_6 : self::DESCRIBE;
+        $items = "\x15" . "\x04" . $describe . "\x05" . $describe;
         // allocate and prepare travel together; 0xFFFF means "the statement just allocated"
         $ch->write(pack('N2', self::OP_ALLOCATE_STATEMENT, $conn->dbHandle())
             . pack('N5', self::OP_PREPARE_STATEMENT, $tr, 0xFFFF, 3, $n) . $sql . str_repeat("\0", (4 - $n) & 3)
@@ -204,7 +218,7 @@ final class Statement
                 while ($next > 0) {
                     // the description did not fit: ask again, starting at the first missing one
                     $this->conn->ch->write(pack('N3', self::OP_INFO_SQL, $this->handle, 0)
-                        . self::xdr("\x14\x02" . pack('v', $next) . \chr($item) . self::DESCRIBE) . pack('N', 65535));
+                        . self::xdr("\x14\x02" . pack('v', $next) . \chr($item) . ($this->conn->protocol >= 20 ? self::DESCRIBE_6 : self::DESCRIBE)) . pack('N', 65535));
                     [, , $more] = $this->conn->response();
                     $ln2 = \ord($more[2]) | (\ord($more[3]) << 8);
                     $j = 4 + $ln2;
@@ -251,7 +265,7 @@ final class Statement
                 $i++;
                 continue;
             }
-            if ($item < 9 || $item > 19) {
+            if (($item < 9 || $item > 19) && $item !== 33) {
                 $i++;
                 continue;
             }
@@ -297,6 +311,11 @@ final class Statement
                 case 17:
                     if ($col) {
                         $col->relation = substr($buf, $p, $ln);
+                    }
+                    break;
+                case 33:
+                    if ($col) {
+                        $col->schema = substr($buf, $p, $ln);
                     }
                     break;
                 case 18:
@@ -415,6 +434,8 @@ final class Statement
                     $this->blobCols[] = $i;
                     break;
                 case Column::SQL_ARRAY:
+                    $this->arrayCols[] = $i;
+                    // no break
                 case Column::SQL_QUAD:
                     $blr .= "\x09\x00";
                     $kind = self::K_RAW;
@@ -648,6 +669,13 @@ final class Statement
                 $blr .= "\x0e\x00\x00\x07\x00";
                 continue;
             }
+            if (\is_array($v)) {
+                if ($target->type !== Column::SQL_ARRAY) {
+                    throw new FirebirdException('Parameter ' . ($i + 1) . ' is of type ' . $target->typeName() . ' and takes no array', [335544569, 335544436], -804, '07006');
+                }
+                $type = $this->paramArrays[$i] ??= ArrayType::of($this->conn, $tr, $target, 'parameter ' . ($i + 1));
+                $v = new BlobId($type->write($tr, $v));
+            }
             if (\is_bool($v)) {
                 if ($target->type === Column::SQL_BOOLEAN) {
                     $blr .= "\x17\x07\x00";
@@ -736,14 +764,30 @@ final class Statement
                 }
             }
         }
+        foreach ($this->arrayCols as $i) {
+            if ($row[$i] !== null) {
+                $id = new BlobId($row[$i]);
+                $row[$i] = $this->fetchArrays ? $this->readArray($i, $id) : $id;
+            }
+        }
         return $row;
+    }
+
+    /** The array with this id, which column $index (counted from 0) returned while $fetchArrays was false. */
+    public function readArray(int $index, BlobId $id): array
+    {
+        if (($this->columns[$index]->type ?? 0) !== Column::SQL_ARRAY) {
+            throw new \InvalidArgumentException("Column $index is not an array");
+        }
+        $type = $this->columnArrays[$index] ??= ArrayType::of($this->conn, $this->tr, $this->columns[$index], 'column ' . ($index + 1));
+        return $type->read($this->tr, $id->id, $this);
     }
 
     /** @return list<array<int,mixed>> all remaining rows */
     public function fetchAll(): array
     {
         $out = [];
-        if (!$this->blobCols && $this->type !== self::TYPE_EXEC_PROCEDURE) {
+        if (!$this->blobCols && !$this->arrayCols && $this->type !== self::TYPE_EXEC_PROCEDURE) {
             // no per-row work: hand out the batches as they are
             while (true) {
                 if ($this->rowPos < $this->rowCount) {
@@ -1057,6 +1101,23 @@ final class Statement
             $this->dateCache = [];
         }
         return $this->dateCache[$n] = sprintf('%04d-%02d-%02d', $year, $month, $day);
+    }
+
+    /**
+     * A TIMESTAMP, or a time or time stamp with a time zone, from its bytes on the wire.
+     *
+     * @internal for ArrayType
+     */
+    public function dateTime(string $raw, bool $date, bool $zone): string
+    {
+        if ($zone) {
+            return $date ? $this->timestampTz($raw) : $this->timeTz($raw);
+        }
+        [, $day, $ticks] = unpack('N2', $raw);
+        $s = intdiv($ticks, 10000);
+        return $this->date($day > 0x7FFFFFFF ? $day - 0x100000000 : $day)
+            . sprintf(' %02d:%02d:%02d', intdiv($s, 3600), intdiv($s, 60) % 60, $s % 60)
+            . ($this->fractionDigits > 0 ? '.' . substr(sprintf('%04d', $ticks % 10000), 0, $this->fractionDigits) : '');
     }
 
     private function timestampTz(string $raw): string
