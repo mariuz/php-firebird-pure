@@ -1,0 +1,243 @@
+{
+    "driver": "pure-core",
+    "options": null,
+    "driverVersion": "firebird-pure 0.1.0 (FirebirdPure\\Connection)",
+    "jit": false,
+    "php": "8.6.1 ZTS, Linux",
+    "bigint": "gmp",
+    "server": "LI-T6.0.0.2610 Firebird 6.0 ab8ca77",
+    "serverMajor": 6,
+    "connection": {
+        "protocol": "P20",
+        "crypt": "ChaCha64",
+        "compressed": false,
+        "auth": "Srp256"
+    },
+    "machine": {
+        "cpu": "AMD EPYC 7763 64-Core Processor",
+        "cores": 4,
+        "memoryGb": 15.6,
+        "kernel": "7.0.0-1024-azure",
+        "arch": "x86_64"
+    },
+    "loadAverageAtStart": 1.44,
+    "date": "2026-12-21T00:33:24Z",
+    "tests": {
+        "connect": {
+            "title": "Connect, attach, detach",
+            "warmup": 5.243,
+            "wall": [
+                5.224,
+                4.876,
+                4.864,
+                4.896,
+                4.775
+            ],
+            "cpu": [
+                0.984,
+                0.969,
+                0.96,
+                0.903,
+                0.911
+            ]
+        },
+        "select1": {
+            "title": "1,000 × SELECT 1 FROM RDB$DATABASE, a new statement each time",
+            "warmup": 290.558,
+            "wall": [
+                290.371,
+                293.998,
+                292.245,
+                286.288,
+                300.207
+            ],
+            "cpu": [
+                107.211,
+                117.202,
+                110.34,
+                107.261,
+                122.102
+            ]
+        },
+        "prepared": {
+            "title": "1,000 × one prepared SELECT with a parameter",
+            "warmup": 124.428,
+            "wall": [
+                125.362,
+                115.529,
+                119.128,
+                122.274,
+                125.853
+            ],
+            "cpu": [
+                55.569,
+                50.924,
+                49.655,
+                54.727,
+                56.809
+            ]
+        },
+        "insert": {
+            "title": "Insert 5,000 rows, 9 parameters, one prepared statement, commit",
+            "warmup": 685.977,
+            "wall": [
+                627.344,
+                654.228,
+                626.682,
+                667.596,
+                635.686
+            ],
+            "cpu": [
+                249.293,
+                280.158,
+                250.63,
+                282.027,
+                261.32
+            ]
+        },
+        "fetch10k": {
+            "title": "Fetch 10,000 rows, 8 columns of mixed types",
+            "warmup": 32.764,
+            "wall": [
+                31.836,
+                31.848,
+                31.731,
+                33.371,
+                31.796
+            ],
+            "cpu": [
+                28.97,
+                29.012,
+                28.762,
+                28.892,
+                28.925
+            ]
+        },
+        "fetch100k": {
+            "title": "Fetch 100,000 rows, 8 columns of mixed types",
+            "warmup": 283.047,
+            "wall": [
+                297.129,
+                281.094,
+                276.598,
+                276.434,
+                275.493
+            ],
+            "cpu": [
+                285.624,
+                266.358,
+                266.047,
+                264.398,
+                264.481
+            ]
+        },
+        "smallblobs": {
+            "title": "Fetch 2,000 rows, each with a text BLOB of 500 characters",
+            "warmup": 17.161,
+            "wall": [
+                16.038,
+                15.996,
+                16.067,
+                15.976,
+                15.478
+            ],
+            "cpu": [
+                9.82,
+                9.844,
+                9.981,
+                9.885,
+                9.843
+            ]
+        },
+        "blobw1": {
+            "title": "Write a 1 MB BLOB, commit",
+            "warmup": 50.332,
+            "wall": [
+                46.415,
+                46.738,
+                53.499,
+                46.717,
+                48.377
+            ],
+            "cpu": [
+                3.721,
+                3.81,
+                3.805,
+                3.815,
+                3.893
+            ]
+        },
+        "blobr1": {
+            "title": "Read a 1 MB BLOB",
+            "warmup": 10.576,
+            "wall": [
+                10.182,
+                10.391,
+                10.301,
+                10.032,
+                9.59
+            ],
+            "cpu": [
+                7.476,
+                7.44,
+                7.482,
+                7.227,
+                6.83
+            ]
+        },
+        "blobw10": {
+            "title": "Write a 10 MB BLOB, commit",
+            "warmup": 418.424,
+            "wall": [
+                451.894,
+                429.949,
+                454.966,
+                448.028,
+                432.305
+            ],
+            "cpu": [
+                37.371,
+                33.866,
+                38.834,
+                36.323,
+                35.563
+            ]
+        },
+        "blobr10": {
+            "title": "Read a 10 MB BLOB",
+            "warmup": 122.362,
+            "wall": [
+                121.044,
+                121.531,
+                121.384,
+                118.039,
+                116.974
+            ],
+            "cpu": [
+                92.676,
+                92.813,
+                92.591,
+                89.781,
+                88.686
+            ]
+        },
+        "fetchfb4": {
+            "title": "Fetch 10,000 rows of INT128, DECFLOAT(34), TIMESTAMP WITH TIME ZONE",
+            "warmup": 63.55,
+            "wall": [
+                63.032,
+                62.903,
+                62.6,
+                62.693,
+                64.714
+            ],
+            "cpu": [
+                61.21,
+                61.01,
+                60.733,
+                60.85,
+                62.851
+            ]
+        }
+    }
+}
