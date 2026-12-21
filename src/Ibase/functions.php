@@ -185,16 +185,14 @@ function ibase_errcode(): int|false
     return R::errcode();
 }
 
-/** Not implemented: warns and returns false. */
-function ibase_name_result(mixed ...$args): bool
+function ibase_name_result(mixed $result, string $name): bool
 {
-    return R::notImplemented('ibase_name_result');
+    return R::nameResult($result, $name);
 }
 
-/** Not implemented: warns and returns false. */
-function ibase_query_affected_rows(mixed ...$args): bool
+function ibase_query_affected_rows(mixed $query): int|false
 {
-    return R::notImplemented('ibase_query_affected_rows');
+    return R::queryAffectedRows($query);
 }
 
 function ibase_add_user(mixed $service_handle, string $user_name, #[\SensitiveParameter] string $password, ?string $first_name = null, ?string $middle_name = null, ?string $last_name = null): bool
@@ -472,16 +470,14 @@ function fbird_errcode(): int|false
     return R::errcode();
 }
 
-/** Not implemented: warns and returns false. */
-function fbird_name_result(mixed ...$args): bool
+function fbird_name_result(mixed $result, string $name): bool
 {
-    return R::notImplemented('ibase_name_result');
+    return R::nameResult($result, $name);
 }
 
-/** Not implemented: warns and returns false. */
-function fbird_query_affected_rows(mixed ...$args): bool
+function fbird_query_affected_rows(mixed $query): int|false
 {
-    return R::notImplemented('ibase_query_affected_rows');
+    return R::queryAffectedRows($query);
 }
 
 function fbird_add_user(mixed $service_handle, string $user_name, #[\SensitiveParameter] string $password, ?string $first_name = null, ?string $middle_name = null, ?string $last_name = null): bool

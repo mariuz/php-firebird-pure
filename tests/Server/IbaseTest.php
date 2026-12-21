@@ -130,6 +130,34 @@ final class IbaseTest extends TestCase
         self::assertSame([false, 'the array column A.V needs 2 elements, 1 given'], $out['error']);
     }
 
+    public function testExtras(): void
+    {
+        if (\extension_loaded('interbase') && !\function_exists('shell_exec')) {
+            self::markTestSkipped('Needs shell_exec to run without the interbase extension');
+        }
+        $out = $this->scenario(false, 'ibase_extras.php');
+        // lock conflict (-913) after the 2 seconds of IBASE_LOCK_TIMEOUT, and at once with IBASE_NOWAIT
+        self::assertSame([false, -913, 2], $out['lock timeout']);
+        self::assertSame([false, -913, 0], $out['no wait']);
+        self::assertSame([
+            'ibase_trans(): Invalid timeout parameter',
+            'ibase_trans(): IBASE_LOCK_TIMEOUT expects next argument to be timeout value',
+            'ibase_trans(): Invalid timeout parameter',
+        ], $out['timeout warnings']);
+        self::assertSame([false, -817], $out['read only']);
+        self::assertSame([true, [1, 'a'], 1, [false, -504], ['cur']],
+            [$out['name result'], $out['first row'], $out['update current'], $out['bad cursor'], $out['after cursor']]);
+        self::assertSame([0, 2, 1, 0], [$out['affected before'], $out['affected'], $out['affected again'], $out['affected by a select']]);
+        self::assertSame([true, [16384, 'WIN1252'], [0], true], [$out['create'], $out['created'], $out['default link is the new one'], $out['drop created']]);
+        self::assertSame([['NONE', true], true], [$out['created with set names'], $out['drop second']]);
+        self::assertSame([false, -904], $out['not a create']);
+        if (\extension_loaded('interbase')) {
+            $ext = $this->scenario(true, 'ibase_extras.php');
+            unset($ext['implementation'], $out['implementation']);
+            self::assertSame($ext, $out);
+        }
+    }
+
     /** @return array<string,mixed> the output of tests/scenarios/ibase_twophase.php */
     private function twoPhaseScenario(bool $withExtension): array
     {

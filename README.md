@@ -122,9 +122,10 @@ differences listed below. Implemented and compared:
 | `ibase_query`, `ibase_prepare`, `ibase_execute`, `ibase_free_query`, `ibase_free_result` | Return values as in the extension: `true` for DDL, the number of rows for DML that changed rows, a result for statements that return rows, `false` and a warning on error. |
 | `ibase_fetch_row`, `ibase_fetch_assoc`, `ibase_fetch_object` | Flags `IBASE_TEXT` / `IBASE_FETCH_BLOBS`, `IBASE_UNIXTIME` and (not compared) `IBASE_FETCH_ARRAYS`. |
 | `ibase_num_fields`, `ibase_num_params`, `ibase_field_info`, `ibase_param_info`, `ibase_affected_rows` | |
-| `ibase_trans`, `ibase_commit`, `ibase_rollback`, `ibase_commit_ret`, `ibase_rollback_ret` | Flags `IBASE_READ`, `IBASE_WRITE`, `IBASE_COMMITTED`, `IBASE_CONSISTENCY`, `IBASE_CONCURRENCY`, `IBASE_REC_VERSION`, `IBASE_REC_NO_VERSION`, `IBASE_WAIT`, `IBASE_NOWAIT`. One database per transaction. |
+| `ibase_trans`, `ibase_commit`, `ibase_rollback`, `ibase_commit_ret`, `ibase_rollback_ret` | Flags `IBASE_READ`, `IBASE_WRITE`, `IBASE_COMMITTED`, `IBASE_CONSISTENCY`, `IBASE_CONCURRENCY`, `IBASE_REC_VERSION`, `IBASE_REC_NO_VERSION`, `IBASE_WAIT`, `IBASE_NOWAIT`, `IBASE_LOCK_TIMEOUT`. Several links make a transaction over several databases ([tests/scenarios/ibase_twophase.php](tests/scenarios/ibase_twophase.php)). |
 | `ibase_blob_create`, `ibase_blob_add`, `ibase_blob_close`, `ibase_blob_cancel`, `ibase_blob_open`, `ibase_blob_get`, `ibase_blob_info`, `ibase_blob_echo`, `ibase_blob_import` | BLOB ids are the same `0x…` strings. |
 | `ibase_gen_id`, `ibase_errmsg`, `ibase_errcode` | `ibase_errcode` is the SQLCODE. |
+| `ibase_query(IBASE_CREATE, ...)`, `ibase_name_result`, `ibase_query_affected_rows` | Compared in [tests/scenarios/ibase_extras.php](tests/scenarios/ibase_extras.php), with lock timeouts. |
 
 ### Differences from php-firebird
 
@@ -135,7 +136,6 @@ differences listed below. Implemented and compared:
   with doubled quotes (`""T""`); this library prints `"T"`.
 - `ibase_restore()` takes the backup file first and the database second, as documented. php-firebird 6.1.1 mixes the two
   up: there a restore only works with the arguments swapped, so code written that way has to change.
-- **Not implemented; these warn and return `false`:** `ibase_name_result` and `ibase_query_affected_rows`.
 - `ARRAY` columns work here: PHP arrays as parameters, and with the flag `IBASE_FETCH_ARRAYS` as results (without it you get
   the id, a `0x…` string). php-firebird 6.1.1 stops with a fatal error ("SQL_ARRAY type is not supported").
 - Handlers set with `ibase_set_event_handler()` run when the script next calls an `ibase_*` function, not in the
@@ -144,8 +144,13 @@ differences listed below. Implemented and compared:
 - `ibase_trans($link1, $link2)` starts one transaction over both databases, committed in two phases (see "Transactions over
   several databases" below). Use it with a link: `ibase_query($link2, $tr, ...)`; with the transaction alone the call fails
   with "Link id is ambiguous", as in php-firebird. Each link gets the flags of the last integer before it.
-- Not implemented: `ibase_query(IBASE_CREATE, 'CREATE DATABASE ...')`, `IBASE_LOCK_TIMEOUT`,
-  the `ibase.*` php.ini settings other than the defaults for user, password, charset and database. The date formats are
+- `ibase_query(IBASE_CREATE, "CREATE DATABASE 'host/port:path' USER ... PASSWORD ...")` reads the statement as fbclient
+  does: `USER`, `PASSWORD`, `ROLE`, `PAGE_SIZE` and `SET NAMES` go into the creation, and anything else (`DEFAULT CHARACTER
+  SET`, for one) is run in the new database afterwards. The new link becomes the default link.
+- `IBASE_LOCK_TIMEOUT` works as in php-firebird: with `IBASE_WAIT`, followed by the seconds, as in
+  `ibase_trans(IBASE_WAIT | IBASE_LOCK_TIMEOUT, 5, $link)`. The flags of `ibase_trans()` make the same parameter buffer as
+  there: a flag left out leaves that setting to the server.
+- All functions of php-firebird 6.1.1 exist. Not implemented: the `ibase.*` php.ini settings other than the defaults for user, password, charset and database. The date formats are
   the static properties `FirebirdPure\Ibase\Runtime::$dateFormat`, `$timeFormat`, `$timestampFormat` (PHP `date()` patterns).
 - `ibase_get_client_version()` and its two companions return the version of this library, since there is no client library.
 
@@ -411,7 +416,7 @@ The image has PHP with `pdo_firebird` and php-firebird 6.1.1, so the comparison 
 extensions those tests are skipped and the rest still runs. Against another server set `FB_HOST`, `FB_PORT`,
 `FB_USER`, `FB_PASSWORD` and `FB_DIR` (a directory on the server where databases may be created).
 
-Result on 21 December 2026, after two-phase commit was added (after 0.3.0): the 138 tests pass with PHP 8.6.1 against
+Result on 21 December 2026, after two-phase commit and the last ibase_* parts were added (after 0.3.0): the 139 tests pass with PHP 8.6.1 against
 Firebird 3.0.14, 4.0.7, 5.0.4 and 6.0.0.2610, and with PHP 8.1.34 against Firebird 5.0.4. The cancel tests need `ext-pcntl`
 (the test image has it); they stop a running statement from a `SIGALRM` handler, with and without compression.
 

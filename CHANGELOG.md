@@ -9,6 +9,11 @@
 - `ibase_trans()` gives each link the flags of the last integer before it, as php-firebird does; before, all integers were
   combined. `ibase_query($link, $tr, ...)` with a transaction of another link now fails, as in php-firebird, instead of running
   in the transaction's database.
+- The last missing `ibase_*` parts: `IBASE_LOCK_TIMEOUT`, `ibase_query(IBASE_CREATE, 'CREATE DATABASE ...')`,
+  `ibase_name_result()` and `ibase_query_affected_rows()`. `ibase_trans()` now builds the transaction parameter buffer item
+  for item as php-firebird does: a flag left out leaves that setting to the server (before, `IBASE_COMMITTED` alone meant
+  `IBASE_REC_VERSION`, now it means the server's default, as in php-firebird). The results agree with php-firebird 6.1.1.
+- Low-level: `Statement::setCursorName()`, and the connection option `databaseCharset` for creating a database.
 
 ## 0.3.0 (21 December 2026)
 

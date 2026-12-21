@@ -22,6 +22,7 @@ final class Statement
     private const OP_FREE_STATEMENT = 67;
     private const OP_PREPARE_STATEMENT = 68;
     private const OP_INFO_SQL = 70;
+    private const OP_SET_CURSOR = 69;
     private const OP_EXECUTE2 = 76;
     private const OP_SQL_RESPONSE = 78;
 
@@ -611,6 +612,21 @@ final class Statement
         } elseif ($wantCount) {
             $this->affected = $this->parseRecords($conn->response()[2]);
         }
+    }
+
+    /**
+     * Name the cursor of this statement (isc_dsql_set_cursor_name), for UPDATE ... WHERE CURRENT OF name and
+     * DELETE ... WHERE CURRENT OF name. Before or after execute().
+     */
+    public function setCursorName(string $name): void
+    {
+        if ($this->handle === -1) {
+            throw new \LogicException('The statement has been freed');
+        }
+        $n = \strlen($name) + 1; // with the terminating zero byte, as fbclient sends it
+        $this->conn->ch->write(pack('N3', self::OP_SET_CURSOR, $this->handle, $n) . $name . "\0"
+            . str_repeat("\0", (4 - $n % 4) % 4) . pack('N', 0));
+        $this->conn->response();
     }
 
     /**

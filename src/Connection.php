@@ -30,6 +30,7 @@ final class Connection
     private const OP_COMMIT = 30;
     private const OP_ROLLBACK = 31;
     private const OP_PREPARE2 = 51;
+    private const OP_EXEC_IMMEDIATE = 64;
     private const OP_RECONNECT = 33;
     private const OP_INFO_TRANSACTION = 42;
     private const OP_GET_SEGMENT = 36;
@@ -191,7 +192,8 @@ final class Connection
      *    see setStatementTimeout(); Statement::$timeout sets it for one statement
      *  - idleTimeout: seconds without a request after which the server ends the connection (Firebird 4+),
      *    see setIdleTimeout()
-     *  - create: true to create the database instead of attaching; pageSize (default 8192)
+     *  - create: true to create the database instead of attaching; pageSize (default 8192); databaseCharset, the
+     *    default character set of the new database (default: charset; '' leaves it to the server: NONE)
      *  - timeZone: session time zone (Firebird 4+)
      *  - nativeTypes: false (default) asks a Firebird 4+ server to send DECFLOAT as VARCHAR and the
      *    WITH TIME ZONE types together with their offset; true leaves them as they are (DECFLOAT then
@@ -468,8 +470,9 @@ final class Connection
         };
         $create = !empty($options['create']);
         $dpb = $wide ? "\x02" : "\x01";
-        if ($create) {
-            $dpb .= $item(self::DPB_SET_DB_CHARSET, $this->charset);
+        $dbCharset = (string) ($options['databaseCharset'] ?? $this->charset);
+        if ($create && $dbCharset !== '') {
+            $dpb .= $item(self::DPB_SET_DB_CHARSET, $dbCharset);
         }
         $dpb .= $item(self::DPB_LC_CTYPE, $this->charset) . $item(self::DPB_USER_NAME, $user);
         if (($options['role'] ?? '') !== '') {
@@ -1337,6 +1340,19 @@ final class Connection
         } finally {
             $st->free();
         }
+    }
+
+    /**
+     * Run a statement without parameters or results in one message (op_exec_immediate), without preparing it
+     * first. Unlike executeImmediate(), this is how fbclient sends CREATE DATABASE to a database it has just created.
+     *
+     * @internal
+     */
+    public function executeImmediateDirect(int $tr, string $sql): void
+    {
+        $this->ch->write(pack('N4', self::OP_EXEC_IMMEDIATE, $tr, 0, 3) . self::xdrBytes($sql) . self::xdrBytes('')
+            . pack('N', 0) . ($this->protocol >= 20 ? pack('N', 0) : ''));
+        $this->response();
     }
 
     // ------------------------------------------------------------------ arrays

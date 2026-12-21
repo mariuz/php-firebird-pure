@@ -180,17 +180,25 @@ final class Runtime
     {
         self::reset();
         // like the extension: each link gets the flags of the last integer before it
-        $flags = 0;
+        $flags = $timeout = 0;
         $parts = [];
-        foreach ($args as $a) {
+        for ($i = 0, $n = \count($args); $i < $n; $i++) {
+            $a = $args[$i];
             if ($a instanceof Link) {
-                $parts[spl_object_id($a)] ??= [self::link($a), self::tpb($flags)];
+                $parts[spl_object_id($a)] ??= [self::link($a), self::tpb($flags, $timeout)];
             } elseif (\is_int($a)) {
                 $flags = $a;
+                if (($flags & IBASE_WAIT) && !($flags & IBASE_NOWAIT) && ($flags & IBASE_LOCK_TIMEOUT)) {
+                    if (\is_int($args[$i + 1] ?? null)) {
+                        $timeout = $args[++$i];
+                    } else {
+                        trigger_error('ibase_trans(): IBASE_LOCK_TIMEOUT expects next argument to be timeout value', E_USER_WARNING);
+                    }
+                }
             }
         }
         if (!$parts) {
-            $parts[] = [self::link(null), self::tpb($flags)];
+            $parts[] = [self::link(null), self::tpb($flags, $timeout)];
         }
         try {
             if (\count($parts) === 1) {
@@ -214,19 +222,42 @@ final class Runtime
         }
     }
 
-    /** The parameter buffer for the flags of ibase_trans(). */
-    private static function tpb(int $flags): string
+    /** The parameter buffer for the flags of ibase_trans(), item for item as php-firebird builds it. */
+    private static function tpb(int $flags, int $timeout): string
     {
-        $tpb = \chr(Connection::TPB_VERSION3) . \chr(($flags & IBASE_READ) ? Connection::TPB_READ : Connection::TPB_WRITE);
+        if ($flags === IBASE_DEFAULT) {
+            return ''; // the server's defaults
+        }
+        $tpb = \chr(Connection::TPB_VERSION3);
+        if ($flags & IBASE_READ) {
+            $tpb .= \chr(Connection::TPB_READ);
+        } elseif ($flags & IBASE_WRITE) {
+            $tpb .= \chr(Connection::TPB_WRITE);
+        }
         if ($flags & IBASE_COMMITTED) {
-            $tpb .= \chr(Connection::TPB_READ_COMMITTED)
-                . \chr(($flags & IBASE_REC_NO_VERSION) ? Connection::TPB_NO_REC_VERSION : Connection::TPB_REC_VERSION);
+            $tpb .= \chr(Connection::TPB_READ_COMMITTED);
+            if ($flags & IBASE_REC_VERSION) {
+                $tpb .= \chr(Connection::TPB_REC_VERSION);
+            } elseif ($flags & IBASE_REC_NO_VERSION) {
+                $tpb .= \chr(Connection::TPB_NO_REC_VERSION);
+            }
         } elseif ($flags & IBASE_CONSISTENCY) {
             $tpb .= \chr(Connection::TPB_CONSISTENCY);
-        } else {
+        } elseif ($flags & IBASE_CONCURRENCY) {
             $tpb .= \chr(Connection::TPB_CONCURRENCY);
         }
-        $tpb .= \chr(($flags & IBASE_NOWAIT) ? Connection::TPB_NOWAIT : Connection::TPB_WAIT);
+        if ($flags & IBASE_NOWAIT) {
+            $tpb .= \chr(Connection::TPB_NOWAIT);
+        } elseif ($flags & IBASE_WAIT) {
+            $tpb .= \chr(Connection::TPB_WAIT);
+            if ($flags & IBASE_LOCK_TIMEOUT) {
+                if ($timeout <= 0 || $timeout > 0x7FFF) {
+                    trigger_error('ibase_trans(): Invalid timeout parameter', E_USER_WARNING);
+                } else {
+                    $tpb .= \chr(Connection::TPB_LOCK_TIMEOUT) . "\x02" . pack('v', $timeout);
+                }
+            }
+        }
         return $tpb;
     }
 
@@ -329,9 +360,12 @@ final class Runtime
         return [self::trans($ctx ?? $link), $sql, $args];
     }
 
-    public static function query(array $args): Result|int|bool
+    public static function query(array $args): Result|Link|int|bool
     {
         self::reset();
+        if (\count($args) === 2 && $args[0] === IBASE_CREATE && \is_string($args[1])) {
+            return self::createDatabase($args[1]);
+        }
         try {
             [$tr, $sql, $bind] = self::queryArgs($args);
             $st = $tr->link->conn->prepare($tr->handle, $sql);
@@ -440,6 +474,130 @@ final class Runtime
             throw new \TypeError('supplied resource is not a valid Firebird/InterBase result resource');
         }
         return $result;
+    }
+
+    /**
+     * ibase_query(IBASE_CREATE, 'CREATE DATABASE ...'): read the statement the way fbclient does, create the database
+     * with what it understood (USER, PASSWORD, ROLE, PAGE_SIZE, SET NAMES), then run the whole statement in the new
+     * database if something is left that it did not understand (DEFAULT CHARACTER SET, for one).
+     */
+    private static function createDatabase(string $sql): Link|false
+    {
+        try {
+            preg_match_all("/'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"|=|[^\\s'\"=]+/", $sql, $m);
+            $tk = $m[0];
+            $str = static function (?string $t): ?string {
+                return $t !== null && $t !== '' && ($t[0] === "'" || $t[0] === '"') ? str_replace($t[0] . $t[0], $t[0], substr($t, 1, -1)) : null;
+            };
+            $file = $str($tk[2] ?? null);
+            if (strtoupper($tk[0] ?? '') !== 'CREATE' || !\in_array(strtoupper($tk[1] ?? ''), ['DATABASE', 'SCHEMA'], true) || $file === null) {
+                throw new FirebirdException('invalid database handle (no active connection)', [335544324], -904, '08003');
+            }
+            $options = [
+                'user' => self::$defaultUser ?? (ini_get('ibase.default_user') ?: (getenv('ISC_USER') ?: '')),
+                'password' => self::$defaultPassword ?? (ini_get('ibase.default_password') ?: (getenv('ISC_PASSWORD') ?: '')),
+                'charset' => 'NONE',
+                'databaseCharset' => '',
+            ] + self::$connectionOptions;
+            $value = static function (int &$p) use ($tk): string {
+                $p++;
+                if (($tk[$p] ?? '') === '=') {
+                    $p++;
+                }
+                return $tk[$p++] ?? '';
+            };
+            $eaten = true;
+            for ($p = 3, $n = \count($tk); $p < $n;) {
+                switch (strtoupper($tk[$p])) {
+                    case 'PAGE_SIZE':
+                    case 'PAGESIZE':
+                        $options['pageSize'] = (int) $value($p);
+                        break;
+                    case 'USER':
+                        $options['user'] = $str($tk[$p + 1] ?? null) ?? ($tk[$p + 1] ?? '');
+                        $p += 2;
+                        break;
+                    case 'PASSWORD':
+                        $options['password'] = $str($tk[$p + 1] ?? null) ?? ($tk[$p + 1] ?? '');
+                        $p += 2;
+                        break;
+                    case 'ROLE':
+                        $options['role'] = $tk[$p + 1] ?? '';
+                        $p += 2;
+                        break;
+                    case 'SET':
+                        if (strtoupper($tk[$p + 1] ?? '') !== 'NAMES' || $str($tk[$p + 2] ?? null) === null) {
+                            throw new FirebirdException('Dynamic SQL Error Token unknown - ' . ($tk[$p + 1] ?? ''), [335544569], -104, '42000');
+                        }
+                        $options['charset'] = $str($tk[$p + 2]);
+                        $p += 3;
+                        break;
+                    case 'LENGTH':
+                        $value($p);
+                        break;
+                    case 'PAGE':
+                    case 'PAGES':
+                        $p++;
+                        break;
+                    default:
+                        $eaten = false;
+                        break 2;
+                }
+            }
+            $conn = new Connection(Dsn::parseDatabase($file) + ['create' => true] + $options);
+            if (!$eaten) {
+                $tr = $conn->startTransaction();
+                try {
+                    $conn->executeImmediateDirect($tr, $sql);
+                    $conn->commit($tr);
+                } catch (FirebirdException $e) {
+                    $conn->rollback($tr);
+                    $conn->dropDatabase();
+                    throw $e;
+                }
+            }
+        } catch (FirebirdException $e) {
+            return self::fail('ibase_query', $e);
+        }
+        // like php-firebird: the new link becomes the default one, but ibase_connect() does not find it
+        $link = new Link($conn, "\0create\0" . spl_object_id($conn));
+        return self::$default = $link;
+    }
+
+    /** ibase_name_result(): name the cursor of a result, for UPDATE ... WHERE CURRENT OF name. */
+    public static function nameResult(mixed $result, string $name): bool
+    {
+        self::reset();
+        $st = self::queryStatement($result);
+        try {
+            $st?->setCursorName($name);
+        } catch (FirebirdException $e) {
+            return self::fail('ibase_name_result', $e);
+        }
+        return true;
+    }
+
+    /** ibase_query_affected_rows(): the rows changed by the last run of a query or result. */
+    public static function queryAffectedRows(mixed $query): int|false
+    {
+        self::reset();
+        $st = self::queryStatement($query);
+        try {
+            if ($st === null || $st->type === Statement::TYPE_SELECT || $st->type === Statement::TYPE_SELECT_FOR_UPD) {
+                return 0; // php-firebird counts changed rows only; Statement::affectedRows() gives a select's fetched rows
+            }
+            return $st->affectedRows();
+        } catch (FirebirdException $e) {
+            return self::fail('ibase_query_affected_rows', $e);
+        }
+    }
+
+    private static function queryStatement(mixed $q): ?Statement
+    {
+        if ($q instanceof Result || $q instanceof Query) {
+            return $q->st;
+        }
+        throw new \TypeError('supplied resource is not a valid Firebird/InterBase query resource');
     }
 
     public static function affectedRows(mixed $linkOrTrans = null): int
@@ -1061,11 +1219,4 @@ final class Runtime
     // ------------------------------------------------------------------ not implemented
 
     /** @return false */
-    public static function notImplemented(string $fn): bool
-    {
-        self::$errmsg = "$fn() is not implemented by firebird-pure";
-        self::$errcode = -999;
-        trigger_error(self::$errmsg, E_USER_WARNING);
-        return false;
-    }
 }
