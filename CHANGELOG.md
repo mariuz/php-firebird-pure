@@ -1,6 +1,6 @@
 # Changelog
 
-## Not released yet
+## 0.4.0 (22 December 2026)
 
 - **Transactions over several databases**, committed in two phases: `FirebirdPure\DistributedTransaction`, and
   `ibase_trans()` with several links. Transactions left in limbo: `Connection::limboTransactions()` and
@@ -19,6 +19,9 @@
   named.
 - **Keys of encrypted databases**: the option `cryptKey` (a string or a callable) answers the server's database
   encryption plugin when it asks the client for the key, as fbclient's crypt callback does.
+- **Firebird 2.5** (protocol 12): name Legacy_Auth among the plugins, for example `'authPlugin' => 'Srp256,Legacy_Auth'`.
+  `maxProtocol` now goes down to 12. The tests run against Firebird 2.5 with `FB_AUTH_PLUGIN=Legacy_Auth`, and
+  `docker/up.sh 25` starts such a server.
 
 ## 0.3.0 (21 December 2026)
 

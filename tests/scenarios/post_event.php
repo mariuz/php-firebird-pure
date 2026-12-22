@@ -9,7 +9,8 @@
 require __DIR__ . '/../../src/autoload.php';
 
 [, $database, $user, $password, $event] = $argv;
-$c = new FirebirdPure\Connection(FirebirdPure\Dsn::parseDatabase($database) + ['user' => $user, 'password' => $password]);
+$auth = (string) getenv('FB_AUTH_PLUGIN') !== '' ? ['authPlugin' => getenv('FB_AUTH_PLUGIN')] : [];
+$c = new FirebirdPure\Connection(FirebirdPure\Dsn::parseDatabase($database) + ['user' => $user, 'password' => $password] + $auth);
 for ($i = 0; $i < 150; $i++) {
     $tr = $c->startTransaction();
     $c->executeImmediate($tr, "execute block as begin post_event '$event'; end");

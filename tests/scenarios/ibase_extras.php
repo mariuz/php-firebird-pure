@@ -8,6 +8,9 @@ declare(strict_types=1);
 
 if (!\extension_loaded('interbase')) {
     require \dirname(__DIR__, 2) . '/src/autoload.php';
+    if ((string) getenv('FB_AUTH_PLUGIN') !== '') {
+        FirebirdPure\Ibase\Runtime::$connectionOptions['authPlugin'] = getenv('FB_AUTH_PLUGIN');
+    }
 }
 
 [, $name, $user, $password] = $argv;
@@ -90,7 +93,7 @@ ibase_commit($new);
 $out['drop created'] = ibase_drop_db($new);
 $path2 = substr($path, 0, -4) . 'b.fdb';
 $new = ibase_query(IBASE_CREATE, "create database \"$path2\" user \"$user\" password '$password' set names 'UTF8'");
-$out['created with set names'] = ibase_fetch_row(ibase_query($new, 'select trim(coalesce(rdb$character_set_name, \'NONE\')), current_connection > 0 from rdb$database'));
+$out['created with set names'] = ibase_fetch_row(ibase_query($new, 'select trim(coalesce(rdb$character_set_name, \'NONE\')), iif(current_connection > 0, 1, 0) from rdb$database'));
 ibase_commit($new);
 $out['drop second'] = ibase_drop_db($new);
 $out['not a create'] = [@ibase_query(IBASE_CREATE, 'select 1 from rdb$database'), ibase_errcode()];

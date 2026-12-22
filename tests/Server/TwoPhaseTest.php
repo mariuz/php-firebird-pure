@@ -225,17 +225,21 @@ final class TwoPhaseTest extends TestCase
         foreach ([$ca, $cb, $c] as $x) {
             $x->close();
         }
-        $s = new Service(['host' => Server::host(), 'port' => Server::port(), 'user' => Server::user(), 'password' => Server::password()]);
+        $s = new Service(['host' => Server::host(), 'port' => Server::port(), 'user' => Server::user(), 'password' => Server::password()] + Server::auth());
         try {
             // gfix attaches to every database named in the description, through the host named there: the
             // client's (as with fbclient). The tests run in another container than the server, so that fails.
-            foreach (['recoverLimbo', 'commitLimbo', 'rollbackLimbo'] as $method) {
+            foreach (Server::major() >= 3 ? ['recoverLimbo', 'commitLimbo', 'rollbackLimbo'] : [] as $method) {
                 try {
                     $s->$method($this->a, $ids[0]);
                     self::fail("$method: no exception");
                 } catch (FirebirdException $e) {
                     self::assertSame(335741014, $e->gdsCodes[0], $e->getMessage()); // Could not reattach to database
                 }
+            }
+            if (Server::major() < 3) {
+                // Firebird 2.5 cannot reach the other database either, but says nothing: the transaction stays in limbo
+                $s->recoverLimbo($this->a, $ids[0]);
             }
             $s->commitLimbo($this->a, $singleIds[0]);
             $s->rollbackLimbo($this->a, $singleIds[1]);

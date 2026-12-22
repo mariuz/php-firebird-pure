@@ -11,7 +11,7 @@ use FirebirdPure\Wire\Srp;
 
 /**
  * One attachment to a Firebird database, speaking the Firebird wire protocol
- * (versions 13 to 20, that is Firebird 3.0 and newer) over TCP.
+ * (versions 12 to 20, that is Firebird 2.5 and newer) over TCP.
  *
  * This is the low-level API the PDO-style and ibase-style wrappers are built on.
  * Transactions are plain integer handles.
@@ -88,6 +88,7 @@ final class Connection
     private const DPB_PAGE_SIZE = 4;
     private const DPB_FORCE_WRITE = 24;
     private const DPB_USER_NAME = 28;
+    private const DPB_PASSWORD_ENC = 30;
     private const DPB_LC_CTYPE = 48;
     private const DPB_OVERWRITE = 54;
     private const DPB_SQL_ROLE_NAME = 60;
@@ -118,7 +119,7 @@ final class Connection
 
     /** @internal */
     public Channel $ch;
-    /** Protocol version the server accepted (13 to 17) */
+    /** Protocol version the server accepted (12 to 20; 12 is Firebird 2.5) */
     public int $protocol = 0;
     /**
      * The database as fbclient would name it in a connection string, "host:path" or "host/port:path";
@@ -162,6 +163,8 @@ final class Connection
     private ?array $attachAuth = null;
     /** The login data of a one-step plugin goes with op_attach */
     private bool $authInDpb = false;
+    /** Protocol 12 (Firebird 2.5): the password hash, sent in the DPB or SPB as isc_dpb_password_enc */
+    private ?string $oldAuth = null;
     /** Authentication plugins offered to the server */
     private string $pluginList = 'Srp256,Srp';
     /** The password, kept until the login is complete, for Legacy_Auth when the server switches to it */
@@ -196,7 +199,8 @@ final class Connection
      *  - wireCompression: true to ask for zlib compression (default false; needs ext-zlib). See $compressed
      *  - inlineBlobSize: largest BLOB the server may send along with a row (default and maximum 65535 bytes,
      *    0 to switch it off); needs protocol 19
-     *  - maxProtocol: highest protocol version to offer, 13 to 20 (default)
+     *  - maxProtocol: highest protocol version to offer, 12 to 20 (default). Protocol 12 (Firebird 2.5) is always
+     *    offered too; with it the login is Legacy_Auth, which has to be in authPlugin
      *  - authPlugin: "Srp256" (default), "Srp" or "Legacy_Auth", or a list such as "Srp256,Srp,Legacy_Auth": the
      *    first is tried first, the server may choose any other of the list. One Srp name alone offers Srp256 and Srp
      *  - timeout: seconds for connecting and for every read (default: none)
@@ -248,8 +252,8 @@ final class Connection
 
         $this->inlineBlobSize = max(0, min(65535, (int) ($options['inlineBlobSize'] ?? 65535)));
         $maxProtocol = (int) ($options['maxProtocol'] ?? 20);
-        if ($maxProtocol < 13 || $maxProtocol > 20) {
-            throw new \InvalidArgumentException('maxProtocol must be between 13 and 20');
+        if ($maxProtocol < 12 || $maxProtocol > 20) {
+            throw new \InvalidArgumentException('maxProtocol must be between 12 and 20');
         }
         $compress = !empty($options['wireCompression']);
         if ($compress && !\function_exists('inflate_init')) {
@@ -308,7 +312,8 @@ final class Connection
     private function handshake(string $database, string $user, string $password, string $authPlugin, bool $wireCrypt, ?string $forcePlugin, int $maxProtocol, bool $compress): ?string
     {
         $ch = $this->ch;
-        $srp = new Srp();
+        // not made when only Legacy_Auth is offered: it needs gmp or bcmath, and the login does not
+        $srp = $this->pluginList === 'Legacy_Auth' ? null : new Srp();
         $pluginList = $this->pluginList;
         $this->loginPassword = $password;
 
@@ -326,14 +331,15 @@ final class Connection
             . $param(self::CNCT_HOST, substr((string) (gethostname() ?: 'localhost'), 0, 255))
             . $param(self::CNCT_USER_VERIFICATION, '');
 
-        $versions = range(13, $maxProtocol);
+        // 12: Firebird 2.5, which knows neither compression nor the plugins
+        $versions = array_merge([12], $maxProtocol >= 13 ? range(13, $maxProtocol) : []);
         $packet = pack('N4', self::OP_CONNECT, self::OP_ATTACH, 3, 1)
             . self::xdrBytes($database)
             . pack('N', \count($versions))
             . self::xdrBytes($uid);
         foreach ($versions as $w => $v) {
             // version, architecture (generic), minimum type, maximum type (lazy send; 0x100: compression), weight
-            $packet .= pack('N5', 0xFFFF8000 | $v, 1, 0, $compress ? 0x105 : 5, ($w + 1) * 2);
+            $packet .= pack('N5', 0xFFFF8000 | $v, 1, 0, $compress && $v >= 13 ? 0x105 : 5, ($w + 1) * 2);
         }
         $ch->write($packet);
 
@@ -353,6 +359,20 @@ final class Connection
         $this->protocol = $ch->readInt() & 0xFF;
         $ch->readInt(); // architecture
         $acceptType = $ch->readInt();
+        if ($op === self::OP_ACCEPT && $this->protocol < 13) {
+            // Firebird 2.5: no plugins; the hash of the password goes with the attach
+            if (!\in_array('Legacy_Auth', explode(',', $pluginList), true)) {
+                throw new FirebirdException(
+                    'The server is Firebird 2.5 or older, which only knows Legacy_Auth; add it to authPlugin, for example "Srp256,Legacy_Auth"',
+                    [335545106],
+                    -902,
+                    '28000'
+                );
+            }
+            $this->authPlugin = 'Legacy_Auth';
+            $this->oldAuth = self::legacyHash($password);
+            return null;
+        }
         if ($op === self::OP_ACCEPT) {
             throw new FirebirdException('The server did not start SRP authentication (protocol ' . $this->protocol . ')');
         }
@@ -523,6 +543,9 @@ final class Connection
             $dpb .= $item(self::DPB_SET_DB_CHARSET, $dbCharset);
         }
         $dpb .= $item(self::DPB_LC_CTYPE, $this->charset) . $item(self::DPB_USER_NAME, $user);
+        if ($this->oldAuth !== null) {
+            $dpb .= $item(self::DPB_PASSWORD_ENC, $this->oldAuth);
+        }
         if (($options['role'] ?? '') !== '') {
             $dpb .= $item(self::DPB_SQL_ROLE_NAME, (string) $options['role']);
         }
@@ -565,6 +588,7 @@ final class Connection
         };
         // user name, process id, process name, "text is UTF-8", role, login data, plugin name and list
         $spb = ($wide ? "\x03" : "\x02\x02") . $item(self::DPB_USER_NAME, $user)
+            . ($this->oldAuth !== null ? $item(self::DPB_PASSWORD_ENC, $this->oldAuth) : '')
             . $item(110, pack('V', getmypid() ?: 0))
             . $item(112, substr((string) ($_SERVER['argv'][0] ?? \PHP_SAPI), -255))
             . $item(118, '')
@@ -617,6 +641,7 @@ final class Connection
             [$this->dbHandle] = $this->parseResponse();
         } finally {
             $this->authInDpb = false;
+            $this->oldAuth = null;
             $this->loginPassword = null;
         }
     }
@@ -1079,7 +1104,7 @@ final class Connection
     public function serviceInfo(string $send, string $items, int $bufferLength): string
     {
         $this->ch->write(pack('N3', self::OP_SERVICE_INFO, $this->dbHandle(), 0) . self::xdrBytes($send)
-            . self::xdrBytes($items) . pack('N', $bufferLength));
+            . self::xdrBytes($items) . pack('N', min($bufferLength, $this->bufferSize())));
         return $this->response()[2];
     }
 
@@ -1177,8 +1202,13 @@ final class Connection
     public function ping(): bool
     {
         try {
-            $this->ch->write(pack('N', self::OP_PING));
-            $this->response();
+            if ($this->protocol < 13) {
+                // no op_ping before Firebird 3: ask for an empty piece of database information
+                $this->databaseInfo("\x01");
+            } else {
+                $this->ch->write(pack('N', self::OP_PING));
+                $this->response();
+            }
             return true;
         } catch (FirebirdException $e) {
             return false;
@@ -1210,7 +1240,7 @@ final class Connection
     public function databaseInfo(string $items, int $bufferLength = 1024): string
     {
         $this->ch->write(pack('N3', self::OP_INFO_DATABASE, $this->dbHandle(), 0)
-            . self::xdrBytes($items) . pack('N', $bufferLength));
+            . self::xdrBytes($items) . pack('N', min($bufferLength, $this->bufferSize())));
         return $this->response()[2];
     }
 
@@ -1267,7 +1297,7 @@ final class Connection
     /** Raw isc_transaction_info call. */
     public function transactionInfo(int $tr, string $items, int $bufferLength = 1024): string
     {
-        $this->ch->write(pack('N3', self::OP_INFO_TRANSACTION, $tr, 0) . self::xdrBytes($items) . pack('N', $bufferLength));
+        $this->ch->write(pack('N3', self::OP_INFO_TRANSACTION, $tr, 0) . self::xdrBytes($items) . pack('N', min($bufferLength, $this->bufferSize())));
         return $this->response()[2];
     }
 
@@ -1537,13 +1567,21 @@ final class Connection
 
     // ------------------------------------------------------------------ BLOBs
 
+    /**
+     * Largest buffer to ask the server to fill: Firebird 2.5 sends lengths above 32767 as negative numbers.
+     */
+    public function bufferSize(): int
+    {
+        return $this->protocol < 13 ? 32767 : self::BLOB_SEGMENT;
+    }
+
     /** Read a whole BLOB. */
     public function readBlob(int $tr, string $blobId): string
     {
         $ch = $this->ch;
         // open and the first read travel together; 0xFFFF means "the object just opened"
         $ch->write(pack('N3', self::OP_OPEN_BLOB2, 0, $tr) . $blobId
-            . pack('N4', self::OP_GET_SEGMENT, 0xFFFF, self::BLOB_SEGMENT, 0));
+            . pack('N4', self::OP_GET_SEGMENT, 0xFFFF, $this->bufferSize(), 0));
         try {
             [$handle] = $this->response();
         } catch (FirebirdException $e) {
@@ -1557,7 +1595,7 @@ final class Connection
             if ($state === 2) {
                 break;
             }
-            $ch->write(pack('N4', self::OP_GET_SEGMENT, $handle, self::BLOB_SEGMENT, 0));
+            $ch->write(pack('N4', self::OP_GET_SEGMENT, $handle, $this->bufferSize(), 0));
         }
         $ch->write(pack('N2', self::OP_CLOSE_BLOB, $handle));
         $this->lazy++;
@@ -1599,8 +1637,8 @@ final class Connection
         $ch = $this->ch;
         $len = \strlen($data);
         $count = 0;
-        for ($p = 0; $p < $len; $p += self::BLOB_SEGMENT) {
-            $ln = min(self::BLOB_SEGMENT, $len - $p);
+        for ($p = 0; $p < $len; $p += $this->bufferSize()) {
+            $ln = min($this->bufferSize(), $len - $p);
             $ch->write(pack('N4', self::OP_PUT_SEGMENT, $handle, $ln, $ln)
                 . ($ln === $len ? $data : substr($data, $p, $ln)) . str_repeat("\0", (4 - $ln) & 3));
             $count++;
@@ -1628,7 +1666,7 @@ final class Connection
      */
     public function getBlob(int $handle, int $length, ?bool &$eof = null): string
     {
-        $length = max(1, min($length, self::BLOB_SEGMENT - 2));
+        $length = max(1, min($length, $this->bufferSize() - 2));
         $this->ch->write(pack('N4', self::OP_GET_SEGMENT, $handle, $length + 2, 0));
         [$state, , $buf] = $this->response();
         $eof = $state === 2;

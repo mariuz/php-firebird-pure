@@ -31,10 +31,22 @@ final class Server
         return getenv('FB_PASSWORD') ?: 'masterkey';
     }
 
+    /**
+     * Connection options that every connection of the tests gets: FB_AUTH_PLUGIN, for example "Legacy_Auth" for a
+     * Firebird 2.5 server, which knows no other login.
+     *
+     * @return array<string,mixed>
+     */
+    public static function auth(): array
+    {
+        $plugin = getenv('FB_AUTH_PLUGIN');
+        return $plugin !== false && $plugin !== '' ? ['authPlugin' => $plugin] : [];
+    }
+
     /** @return array<string,mixed> options for FirebirdPure\Connection */
     public static function options(string $database, array $extra = []): array
     {
-        return $extra + [
+        return $extra + self::auth() + [
             'host' => self::host(),
             'port' => self::port(),
             'user' => self::user(),

@@ -257,6 +257,9 @@ final class ProtocolTest extends TestCase
         if (!\extension_loaded('zlib')) {
             self::markTestSkipped('ext-zlib is not loaded');
         }
+        if (Server::major() < 3) {
+            self::markTestSkipped('Firebird 2.5 has no wire compression');
+        }
         foreach ([[], ['authPlugin' => 'Srp'], ['wireCrypt' => false], ['wireCrypt' => false, 'authPlugin' => 'Srp'], ['cryptPlugin' => 'Arc4']] as $options) {
             try {
                 $c = new Connection(Server::options(self::$db, $options + ['wireCompression' => true]));
@@ -418,8 +421,8 @@ final class ProtocolTest extends TestCase
 
     public function testPdo(): void
     {
-        $db = new PDO('firebird:dbname=' . Server::name(self::$db) . ';charset=UTF8', Server::user(), Server::password(), ['wireCompression' => \extension_loaded('zlib')]);
-        self::assertSame(\extension_loaded('zlib'), $db->getConnection()->compressed);
+        $db = new PDO('firebird:dbname=' . Server::name(self::$db) . ';charset=UTF8', Server::user(), Server::password(), ['wireCompression' => \extension_loaded('zlib')] + Server::auth());
+        self::assertSame(\extension_loaded('zlib') && self::$best >= 13, $db->getConnection()->compressed);
         self::assertSame(self::rows()[0], $db->query('select id, t, d, s from b where id = 1')->fetch(\PDO::FETCH_NUM));
         if (self::$best < 18) {
             $this->expectException(\PDOException::class);

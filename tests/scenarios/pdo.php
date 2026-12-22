@@ -32,15 +32,17 @@ return static function (callable $connect, int $serverMajor, array &$out = []): 
 
     $out['create table'] = $db->exec('create table t (
         id integer not null primary key, sm smallint, bi bigint, n numeric(18,4), n2 numeric(9,2), dc decimal(4,1),
-        f float, d double precision, s varchar(50), c char(6), dt date, tm time, ts timestamp, b boolean,
+        f float, d double precision, s varchar(50), c char(6), dt date, tm time, ts timestamp, b ' . ($serverMajor >= 3 ? 'boolean' : 'smallint') . ',
         bt blob sub_type text, bb blob sub_type binary, o varchar(8) character set octets)');
     $ins = $db->prepare('insert into t values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
+    // Firebird 2.5 has no BOOLEAN, and pdo_firebird sends false to a SMALLINT as '', which the server refuses
+    [$yes, $no] = $serverMajor >= 3 ? [true, false] : [1, 0];
     $out['param count ok'] = $ins->execute([1, 2, 9007199254740993, '1234.5678', '-0.05', '3.5', 1.5, 0.1, 'héllo ☃', 'ab',
-        '2026-12-20', '18:45:01', '2026-12-20 18:45:01', true, 'text blob ☃', "bin\x00\xff", "\x00\x01\x02"]);
+        '2026-12-20', '18:45:01', '2026-12-20 18:45:01', $yes, 'text blob ☃', "bin\x00\xff", "\x00\x01\x02"]);
     $out['insert rowCount'] = $ins->rowCount();
     $ins->execute([2, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null]);
     $ins->execute([3, -32768, '-9223372036854775808', '-0.0001', '0.00', '-0.1', -2.5, 1e100, '', '', '1001-01-01',
-        '00:00:00', '1999-12-31 23:59:59', false, '', '', '']);
+        '00:00:00', '1999-12-31 23:59:59', $no, '', '', '']);
 
     $rows = static function (\PDOStatement $st, int $mode = \PDO::FETCH_ASSOC) {
         $all = $st->fetchAll($mode);
@@ -103,7 +105,7 @@ return static function (callable $connect, int $serverMajor, array &$out = []): 
     $st->execute(['id' => 1]);
     $out['colon in literal'] = $rows($st);
     $st = $db->prepare('select id from t where b = ?');
-    $st->bindValue(1, true, \PDO::PARAM_BOOL);
+    $st->bindValue(1, $yes, $serverMajor >= 3 ? \PDO::PARAM_BOOL : \PDO::PARAM_INT); // pdo_firebird: no PARAM_BOOL for SMALLINT
     $st->execute();
     $out['bool param'] = $rows($st);
     $st = $db->prepare('select id from t where id = ?');

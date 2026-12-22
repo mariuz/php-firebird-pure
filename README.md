@@ -12,7 +12,7 @@ It has three faces:
 | ibase style | `php-firebird` (the `interbase` extension) | `ibase_*()` and `fbird_*()` functions, defined only when the extension is not loaded |
 | Low level | — | `FirebirdPure\Connection`, `FirebirdPure\Statement` |
 
-Status: version 0.1.0, new code. It passes its tests against Firebird 3.0, 4.0, 5.0 and a
+Status: version 0.4.0, new code. It passes its tests against Firebird 2.5, 3.0, 4.0, 5.0 and a
 6.0 snapshot, and it has not been used in production by anyone. Read
 [What is not implemented](#what-is-not-implemented) and [What was not tested](#what-was-not-tested)
 before relying on it.
@@ -26,7 +26,8 @@ before relying on it.
 - `ext-zlib` for wire compression only.
 - `ext-pcntl` only to cancel a running statement from a signal handler (see below).
 - `ext-pdo` (the PDO core, no driver) for the PDO-style API only.
-- A Firebird 3.0 or later server reachable over TCP with Srp256, Srp or Legacy_Auth authentication.
+- A Firebird 3.0 or later server reachable over TCP with Srp256, Srp or Legacy_Auth authentication, or a Firebird 2.5
+  server (see [Firebird 2.5](#firebird-25)).
 
 ## Install
 
@@ -377,11 +378,30 @@ Inserting 5,000 rows with 9 parameters was 3 to 6 times as fast as one execute p
 
 There is no batch method in the PDO and ibase APIs.
 
-The protocol version is the highest one both sides know; `maxProtocol` (13 to 20) limits it.
+The protocol version is the highest one both sides know; `maxProtocol` (12 to 20) limits it.
+
+### Firebird 2.5
+
+Firebird 2.5 speaks protocol 12, and the driver speaks it too. Its only login is the password hash of Legacy_Auth, and
+Legacy_Auth is never offered unless named, so name it: `'authPlugin' => 'Srp256,Legacy_Auth'` logs in with Srp256 to newer
+servers and with Legacy_Auth to Firebird 2.5. Without it the connection fails with a message that says so. The same option
+works in `FirebirdPure\PDO` and, through `Runtime::$connectionOptions`, in the `ibase_*` functions. Such a connection is
+never encrypted or compressed: Firebird 2.5 cannot do either. Only the first 8 characters of the password count. Anyone who
+can answer in the server's place can claim to be Firebird 2.5 and get the hash, so name Legacy_Auth only where it is needed.
+
+What needs a newer server fails as it would with fbclient: `BOOLEAN` and the types of Firebird 4, batches, statement and idle
+timeouts, scrollable cursors. Firebird 2.5 waits for the connection that carries events: if the client cannot reach the port
+the server names for it, `listen()` fails, and the server answers nothing else on that connection until it gives up waiting.
+
+When gfix cannot reach the other databases of a transaction in limbo, `Service::recoverLimbo()` fails on Firebird 3 and
+later; Firebird 2.5 ends without an error and leaves the transaction in limbo.
+
+Firebird 2.5 sends lengths above 32,767 bytes as negative numbers, so with protocol 12 the driver asks for BLOB segments and
+information in pieces of at most 32,767 bytes.
 
 ## What is implemented in the protocol
 
-- Protocol versions 13 to 20 (Firebird 3.0 uses 15, 4.0 uses 17, 5.0.4 uses 19, the 6.0 snapshot uses 20).
+- Protocol versions 12 to 20 (Firebird 2.5 uses 12, 3.0 uses 15, 4.0 uses 17, 5.0.4 uses 19, the 6.0 snapshot uses 20).
 - Authentication: Srp256, Srp and Legacy_Auth, including the server going on with another plugin of the list offered.
 - Wire encryption: ChaCha64, ChaCha (through OpenSSL) and Arc4.
 - Wire compression (zlib), alone and together with each encryption.
@@ -401,7 +421,7 @@ The protocol version is the highest one both sides know; `maxProtocol` (13 to 20
 
 ## What is not implemented
 
-- Firebird 2.5 and older (protocol below 13), Win_Sspi and other authentication plugins.
+- Firebird 2.1 and older (protocol below 12), Win_Sspi and other authentication plugins.
 - Embedded and local (non-TCP) connections.
 - Persistent connections and connection pooling.
 - 32-bit PHP.
@@ -416,6 +436,9 @@ The protocol version is the highest one both sides know; `maxProtocol` (13 to 20
   host: the tests have both databases on one server, and the client in another container.
 - Keys of encrypted databases with plugins other than Firebird's examples, and on service manager connections (a backup
   of an encrypted database, for example). On Firebird 4 to 6 the example plugins were the builds of the Firebird 3 image.
+- Firebird 2.5 other than 2.5.9 SuperServer in Docker (Classic, SuperClassic, other builds); database names with characters
+  outside ASCII, which Firebird 2.5 takes in the system's character set. The comparisons with `pdo_firebird` and php-firebird
+  ran against it with the client library of Firebird 5, not that of 2.5.
 - Frameworks and libraries built on PDO (Doctrine DBAL, Laravel, ...). No claim is made that they work.
 - Real applications written for php-firebird.
 
@@ -434,8 +457,11 @@ The image has PHP with `pdo_firebird` and php-firebird 6.1.1, so the comparison 
 extensions those tests are skipped and the rest still runs. Against another server set `FB_HOST`, `FB_PORT`,
 `FB_USER`, `FB_PASSWORD` and `FB_DIR` (a directory on the server where databases may be created).
 
-Result on 22 December 2026, after Legacy_Auth and keys of encrypted databases were added (after 0.3.0): the 157 tests pass
-with PHP 8.6.1 against Firebird 3.0.14, 4.0.7, 5.0.4 and 6.0.0.2610, and with PHP 8.1.34 against Firebird 5.0.4. Two tests
+Result on 22 December 2026, version 0.4.0: the 158 tests pass with PHP 8.6.1 against Firebird 3.0.14, 4.0.7, 5.0.4 and
+6.0.0.2610, and with PHP 8.1.34 against Firebird 5.0.4. Against Firebird 2.5.9 (`docker/up.sh 25`, then `FB_HOST=fbpure-fb25
+FB_DIR=/firebird/data FB_AUTH_PLUGIN=Legacy_Auth`) they pass with PHP 8.6.1, the comparisons with `pdo_firebird` and
+php-firebird included; 66 are skipped there, nearly all for what Firebird 2.5 does not have (protocols 13 and later, Srp,
+batches, timeouts, compression), and one for the event connection described in [Firebird 2.5](#firebird-25). Two tests
 need servers of their own and are skipped without them: `LegacyAuthTest` one with Legacy_Auth switched on, named by
 `FB_LEGACY_HOST`, and `CryptKeyTest` one with Firebird's example encryption plugins, named by `FB_CRYPT_HOST`; the tests say
 how those servers are set up. Only the Firebird 3 image has the example plugins; for 4 to 6 they were copied from it, with

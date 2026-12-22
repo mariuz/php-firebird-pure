@@ -85,7 +85,6 @@ final class ArrayTest extends TestCase
             'date' => ['2026-12-21', '0001-01-01', new \DateTimeImmutable('9999-12-31')],
             'time' => ['10:11:12.1234', '00:00', new \DateTimeImmutable('23:59:59.9999')],
             'timestamp' => ['2026-12-21 10:11:12.5', new \DateTimeImmutable('2000-02-29 01:02:03.4567'), '1700-01-01'],
-            'boolean' => [true, false, true],
             'char(5)' => ['a', '', 'žluťo'],
             'varchar(5)' => ['a', '', 'žluťo'],
             'varchar(5) character set win1252' => ['é', 'ab  ', ''],
@@ -94,6 +93,9 @@ final class ArrayTest extends TestCase
             'varchar(4) character set octets' => ["\xff\xfe", '', 'abcd'],
             'varchar(3) character set octets' => ["\0\1\2", "\xff\0\3", 'abc'],
         ];
+        if (Server::major() >= 3) {
+            $types['boolean'] = [true, false, true];
+        }
         if (Server::major() >= 4) {
             $types += [
                 'numeric(38,5)' => ['123456789012345678901234567890123.45678', '-0.00001', '0'],
@@ -263,7 +265,7 @@ final class ArrayTest extends TestCase
 
     public function testPdo(): void
     {
-        $pdo = new PDO('firebird:dbname=' . Server::name(self::$db) . ';charset=UTF8', Server::user(), Server::password());
+        $pdo = new PDO('firebird:dbname=' . Server::name(self::$db) . ';charset=UTF8', Server::user(), Server::password(), Server::auth());
         $pdo->beginTransaction();
         $st = $pdo->prepare('insert into a (id, v) values (:id, :v)');
         $st->execute(['id' => 1, 'v' => [1, 2, 3]]);

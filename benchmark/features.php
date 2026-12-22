@@ -16,7 +16,8 @@ declare(strict_types=1);
 $features = [
     // ---------------------------------------------------------------- servers and protocol
     ['area' => 'Servers and protocol', 'feature' => 'Firebird 3.0, 4.0, 5.0, 6.0 snapshot', 'status' => 'yes'],
-    ['area' => 'Servers and protocol', 'feature' => 'Firebird 2.5 and older (protocol below 13)', 'status' => 'no'],
+    ['area' => 'Servers and protocol', 'feature' => 'Firebird 2.5 (protocol 12)', 'status' => 'yes', 'note' => 'Legacy_Auth must be named; no encryption or compression'],
+    ['area' => 'Servers and protocol', 'feature' => 'Firebird 2.1 and older', 'status' => 'no'],
     ['area' => 'Servers and protocol', 'feature' => 'Protocol versions 13 to 20', 'status' => 'yes', 'note' => 'maxProtocol limits it'],
     ['area' => 'Servers and protocol', 'feature' => 'Srp256 and Srp authentication', 'status' => 'yes'],
     ['area' => 'Servers and protocol', 'feature' => 'Legacy_Auth authentication', 'status' => 'yes', 'note' => 'only when named; no wire encryption'],

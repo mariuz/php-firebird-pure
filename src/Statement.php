@@ -165,7 +165,7 @@ final class Statement
         $ch->write(pack('N2', self::OP_ALLOCATE_STATEMENT, $conn->dbHandle())
             . pack('N5', self::OP_PREPARE_STATEMENT, $tr, 0xFFFF, 3, $n) . $sql . str_repeat("\0", (4 - $n) & 3)
             . pack('N', \strlen($items)) . $items . str_repeat("\0", (4 - \strlen($items)) & 3)
-            . pack('N', 65535)
+            . pack('N', $conn->bufferSize())
             // protocol 20: prepare flags, an XDR short (four bytes)
             . ($conn->protocol >= 20 ? pack('N', $flags) : ''));
         try {
@@ -219,7 +219,7 @@ final class Statement
                 while ($next > 0) {
                     // the description did not fit: ask again, starting at the first missing one
                     $this->conn->ch->write(pack('N3', self::OP_INFO_SQL, $this->handle, 0)
-                        . self::xdr("\x14\x02" . pack('v', $next) . \chr($item) . ($this->conn->protocol >= 20 ? self::DESCRIBE_6 : self::DESCRIBE)) . pack('N', 65535));
+                        . self::xdr("\x14\x02" . pack('v', $next) . \chr($item) . ($this->conn->protocol >= 20 ? self::DESCRIBE_6 : self::DESCRIBE)) . pack('N', $this->conn->bufferSize()));
                     [, , $more] = $this->conn->response();
                     $ln2 = \ord($more[2]) | (\ord($more[3]) << 8);
                     $j = 4 + $ln2;
@@ -677,12 +677,13 @@ final class Statement
         $blr = "\x05\x02\x04\x00" . pack('v', $n * 2);
         $nullBytes = (($n + 7) >> 3);
         $nulls = array_fill(0, ($nullBytes + 3) & ~3, 0);
-        $values = '';
+        $vals = [];
         foreach ($params as $i => $v) {
             $target = $this->params[$i];
             if ($v === null) {
                 $nulls[$i >> 3] |= 1 << ($i & 7);
                 $blr .= "\x0e\x00\x00\x07\x00";
+                $vals[$i] = '';
                 continue;
             }
             if (\is_array($v)) {
@@ -695,24 +696,24 @@ final class Statement
             if (\is_bool($v)) {
                 if ($target->type === Column::SQL_BOOLEAN) {
                     $blr .= "\x17\x07\x00";
-                    $values .= $v ? "\x01\0\0\0" : "\0\0\0\0";
+                    $vals[$i] = $v ? "\x01\0\0\0" : "\0\0\0\0";
                     continue;
                 }
                 $v = (int) $v;
             }
             if (\is_int($v)) {
                 $blr .= "\x10\x00\x07\x00";
-                $values .= pack('J', $v);
+                $vals[$i] = pack('J', $v);
                 continue;
             }
             if (\is_float($v)) {
                 $blr .= "\x1b\x07\x00";
-                $values .= pack('E', $v);
+                $vals[$i] = pack('E', $v);
                 continue;
             }
             if ($v instanceof BlobId) {
                 $blr .= ($target->type === Column::SQL_BLOB ? $target->blobBlr() : "\x09\x00") . "\x07\x00";
-                $values .= $v->id;
+                $vals[$i] = $v->id;
                 continue;
             }
             if ($v instanceof \DateTimeInterface) {
@@ -727,7 +728,7 @@ final class Statement
             $len = \strlen($v);
             if ($target->type === Column::SQL_BLOB || $len > 32765) {
                 $blr .= ($target->type === Column::SQL_BLOB ? $target->blobBlr() : "\x09\x00") . "\x07\x00";
-                $values .= $this->conn->writeBlob($tr, $v);
+                $vals[$i] = $this->conn->writeBlob($tr, $v);
                 continue;
             }
             if ($target->type === Column::SQL_TEXT || $target->type === Column::SQL_VARYING) {
@@ -736,9 +737,17 @@ final class Statement
             } else {
                 $blr .= "\x0e" . pack('v', $len) . "\x07\x00";
             }
-            $values .= ($len & 3) ? $v . str_repeat("\0", 4 - ($len & 3)) : $v;
+            $vals[$i] = ($len & 3) ? $v . str_repeat("\0", 4 - ($len & 3)) : $v;
         }
-        return [$blr . "\xff\x4c", pack('C*', ...$nulls) . $values];
+        if ($this->conn->protocol < 13) {
+            // Firebird 2.5: no bitmap; every value is followed by its null indicator
+            $msg = '';
+            foreach ($vals as $i => $v) {
+                $msg .= $v . ($params[$i] === null ? "\xff\xff\xff\xff" : "\0\0\0\0");
+            }
+            return [$blr . "\xff\x4c", $msg];
+        }
+        return [$blr . "\xff\x4c", pack('C*', ...$nulls) . implode('', $vals)];
     }
 
     // ------------------------------------------------------------------ fetch
@@ -956,8 +965,54 @@ final class Statement
         $this->rowCount = \count($rows);
     }
 
+    /**
+     * Firebird 2.5 (protocol 12) sends every value, NULL or not, each followed by its null indicator. The row is
+     * rewritten in the form of later protocols (a bitmap, then the values that are not NULL) and decoded as such.
+     */
+    private function readOldRow(): array
+    {
+        $ch = $this->conn->ch;
+        $nulls = array_fill(0, $this->nullAligned, 0);
+        $values = '';
+        foreach ($this->kinds as $i => $kind) {
+            if ($kind === 1) { // K_VARYING
+                if ($ch->pos + 4 > \strlen($ch->buf)) {
+                    $ch->fill(4);
+                }
+                $ln = unpack('N', $ch->buf, $ch->pos)[1];
+                $al = 4 + (($ln + 3) & ~3);
+            } else {
+                $al = ($this->lens[$i] + 3) & ~3;
+            }
+            if ($ch->pos + $al + 4 > \strlen($ch->buf)) {
+                $ch->fill($al + 4);
+            }
+            $value = substr($ch->buf, $ch->pos, $al);
+            $isNull = substr($ch->buf, $ch->pos + $al, 4) !== "\0\0\0\0";
+            $ch->pos += $al + 4;
+            if ($isNull) {
+                $nulls[$i >> 3] |= 1 << ($i & 7);
+            } else {
+                $values .= $value;
+            }
+        }
+        $saved = [$ch->buf, $ch->pos];
+        $ch->buf = pack('C*', ...$nulls) . $values;
+        $ch->pos = 0;
+        try {
+            return $this->decodeRow();
+        } finally {
+            [$ch->buf, $ch->pos] = $saved;
+        }
+    }
+
     /** Decode one row at the channel's read position. */
     private function readRow(): array
+    {
+        return $this->conn->protocol < 13 ? $this->readOldRow() : $this->decodeRow();
+    }
+
+    private function decodeRow(): array
     {
         $ch = $this->conn->ch;
         $buf = &$ch->buf;

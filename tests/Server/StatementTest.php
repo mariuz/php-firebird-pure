@@ -22,8 +22,9 @@ final class StatementTest extends TestCase
         self::$db = Server::createDatabase('stmt');
         $c = new Connection(Server::options(self::$db));
         $tr = $c->startTransaction();
+        // Firebird 2.5 has no BOOLEAN
         $c->executeImmediate($tr, 'create table t (id integer not null primary key, s varchar(50), c char(5), n numeric(18,4),
-            d double precision, ts timestamp, dt date, tm time, b boolean, bl blob sub_type text, bb blob, sm smallint,
+            d double precision, ts timestamp, dt date, tm time, b ' . (Server::major() >= 3 ? 'boolean' : 'smallint') . ', bl blob sub_type text, bb blob, sm smallint,
             bi bigint, f float, o varchar(8) character set octets)');
         $c->executeImmediate($tr, 'create table n (i integer, v varchar(30))');
         $c->commit($tr);
@@ -74,16 +75,17 @@ final class StatementTest extends TestCase
 
         $sel = $this->c->prepare($this->tr, 'select * from t order by id');
         self::assertSame(Statement::TYPE_SELECT, $sel->type);
+        [$yes, $no] = Server::major() >= 3 ? [true, false] : [1, 0];
         self::assertSame(['ID', 'S', 'C', 'N'], array_map(static fn ($c) => $c->name, \array_slice($sel->columns, 0, 4)));
         $sel->execute($this->tr);
         $row = $sel->fetch();
         self::assertSame(md5($bin), md5($row[10]));
         $row[10] = null;
         self::assertSame([1, 'héllo wörld ☃', 'ab   ', '1234.5678', 3.25, '2026-12-20 18:45:01', '2026-12-20', '18:45:01',
-            true, 'text blob ☃', null, -5, 9007199254740993, 1.5, "\x00\xff\x80\x01"], $row);
+            $yes, 'text blob ☃', null, -5, 9007199254740993, 1.5, "\x00\xff\x80\x01"], $row);
         self::assertSame(array_merge([2], array_fill(0, 14, null)), $sel->fetch());
         self::assertSame([3, '', 'x    ', '-0.0001', -1e300, '1999-12-31 23:59:59', '1600-01-01', '00:00:00',
-            false, '', '', 32767, PHP_INT_MIN, 2.5, ''], $sel->fetch());
+            $no, '', '', 32767, PHP_INT_MIN, 2.5, ''], $sel->fetch());
         self::assertNull($sel->fetch());
         self::assertNull($sel->fetch());
     }

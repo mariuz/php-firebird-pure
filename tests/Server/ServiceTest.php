@@ -54,6 +54,9 @@ final class ServiceTest extends TestCase
 
     private static function service(array $extra = []): Service
     {
+        if (Server::major() < 3 && isset($extra['authPlugin'])) {
+            self::markTestSkipped('Firebird 2.5 has no Srp');
+        }
         $o = Server::options('', $extra);
         unset($o['database']);
         return new Service($o);

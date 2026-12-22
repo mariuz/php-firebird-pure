@@ -154,6 +154,10 @@ final class EventsTest extends TestCase
     /** When the second connection cannot be made, the first one stays usable at once. */
     public function testSecondConnectionFails(): void
     {
+        if (Server::major() < 3) {
+            // the server waits for the event connection that never comes, and answers nothing else meanwhile
+            self::markTestSkipped('Firebird 2.5 blocks the connection when the event connection fails');
+        }
         $c = self::connect(['timeout' => 20]);
         $host = new \ReflectionProperty($c, 'host');
         $real = $host->getValue($c);

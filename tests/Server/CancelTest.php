@@ -116,7 +116,7 @@ final class CancelTest extends TestCase
         $pdo = new PDO('firebird:dbname=' . Server::name(self::$db) . ';charset=UTF8', Server::user(), Server::password(), [
             \PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION,
             'statementTimeout' => 300,
-        ]);
+        ] + Server::auth());
         try {
             $pdo->query(self::LONG)->fetch();
             self::fail('no exception');
@@ -156,7 +156,7 @@ final class CancelTest extends TestCase
         $c->setIdleTimeout(0);
         $limited = new Connection(Server::options(self::$db, ['idleTimeout' => 1]));
         self::assertSame('1', $value($limited));
-        $pdo = new PDO('firebird:dbname=' . Server::name(self::$db) . ';charset=UTF8', Server::user(), Server::password(), ['idleTimeout' => 1]);
+        $pdo = new PDO('firebird:dbname=' . Server::name(self::$db) . ';charset=UTF8', Server::user(), Server::password(), ['idleTimeout' => 1] + Server::auth());
         sleep(3);
         self::assertSame('0', $value($c), 'without a limit the connection lives on');
         $c->close();

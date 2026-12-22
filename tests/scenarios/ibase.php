@@ -10,6 +10,9 @@
 
 if (!function_exists('ibase_connect')) {
     require __DIR__ . '/../../src/autoload.php';
+    if ((string) getenv('FB_AUTH_PLUGIN') !== '') {
+        FirebirdPure\Ibase\Runtime::$connectionOptions['authPlugin'] = getenv('FB_AUTH_PLUGIN');
+    }
 }
 [, $database, $user, $password, $serverMajor] = $argv;
 $out = ['implementation' => extension_loaded('interbase') ? 'extension' : 'pure'];
@@ -37,7 +40,7 @@ $out['connect again is same link'] = ibase_connect($database, $user, $password, 
 
 $out['create table'] = ibase_query($db, 'create table t (
     id integer not null primary key, sm smallint, bi bigint, n numeric(18,4), n2 numeric(9,2), dc decimal(4,1),
-    f float, d double precision, s varchar(50), c char(6), dt date, tm time, ts timestamp, b boolean,
+    f float, d double precision, s varchar(50), c char(6), dt date, tm time, ts timestamp, b ' . ($serverMajor >= 3 ? 'boolean' : 'smallint') . ',
     bt blob sub_type text, bb blob sub_type binary, o varchar(8) character set octets)');
 $out['commit'] = ibase_commit($db);
 

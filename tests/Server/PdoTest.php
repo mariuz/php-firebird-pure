@@ -33,13 +33,14 @@ final class PdoTest extends TestCase
         $dsn = $this->dsn();
         $scenario = require \dirname(__DIR__) . '/scenarios/pdo.php';
         $out = [];
-        $scenario(static fn (array $o) => new $class($dsn, Server::user(), Server::password(), $o), Server::major(), $out);
+        $extra = $class === PDO::class ? Server::auth() : []; // pdo_firebird takes AuthClient from firebird.conf
+        $scenario(static fn (array $o) => new $class($dsn, Server::user(), Server::password(), $o + $extra), Server::major(), $out);
         return $out;
     }
 
     public function testBasics(): void
     {
-        $db = new PDO($this->dsn(), Server::user(), Server::password(), [\PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION]);
+        $db = new PDO($this->dsn(), Server::user(), Server::password(), [\PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION] + Server::auth());
         self::assertInstanceOf(\PDO::class, $db);
         self::assertSame('firebird', $db->getAttribute(\PDO::ATTR_DRIVER_NAME));
         $db->exec('create table t (id integer primary key, s varchar(20), n numeric(9,2), b blob sub_type text)');
@@ -81,11 +82,11 @@ final class PdoTest extends TestCase
     {
         $this->dbs[] = $path = Server::createDatabase('pdo');
         $dsn = 'firebird:dbname=inet://' . Server::host() . ':' . Server::port() . '/' . $path . ';charset=UTF8';
-        $db = new PDO($dsn, Server::user(), Server::password());
+        $db = new PDO($dsn, Server::user(), Server::password(), Server::auth());
         $db->exec('create role tester');
         $db->exec('grant tester to user ' . Server::user());
         $db = null;
-        $db = new PDO($dsn . ';role=TESTER', Server::user(), Server::password());
+        $db = new PDO($dsn . ';role=TESTER', Server::user(), Server::password(), Server::auth());
         self::assertSame('TESTER', trim($db->query('select current_role from rdb$database')->fetchColumn()));
         $db = null;
     }

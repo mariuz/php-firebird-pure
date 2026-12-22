@@ -6,6 +6,9 @@
 declare(strict_types=1);
 
 require \dirname(__DIR__, 2) . '/src/autoload.php';
+if ((string) getenv('FB_AUTH_PLUGIN') !== '') {
+    FirebirdPure\Ibase\Runtime::$connectionOptions['authPlugin'] = getenv('FB_AUTH_PLUGIN');
+}
 
 [, $name, $user, $password] = $argv;
 $out = ['implementation' => \extension_loaded('interbase') ? 'extension' : 'pure'];

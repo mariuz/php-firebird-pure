@@ -38,8 +38,8 @@ final class CryptKeyTest extends TestCase
             $c->executeImmediate($tr, $sql);
             $c->commit($tr);
         }
-        // a small database is encrypted at once; wait until the server says it is done
-        for ($i = 0; $i < 50 && self::cryptPage($c) !== 0; $i++) {
+        // a small database is encrypted at once, but slower when the server is busy; wait until it says it is done
+        for ($i = 0; $i < 300 && self::cryptPage($c) !== 0; $i++) {
             usleep(100000);
         }
         $c->close();

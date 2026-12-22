@@ -29,8 +29,8 @@ final class ConnectionTest extends TestCase
         $c = new Connection(Server::options(self::$db));
         self::assertTrue($c->isOpen());
         self::assertSame(Server::major(), Server::majorOf($c->serverVersion()));
-        self::assertGreaterThanOrEqual(13, $c->protocol);
-        self::assertContains($c->authPlugin, ['Srp256', 'Srp']);
+        self::assertGreaterThanOrEqual(Server::major() >= 3 ? 13 : 12, $c->protocol);
+        self::assertContains($c->authPlugin, Server::major() >= 3 ? ['Srp256', 'Srp'] : ['Legacy_Auth']);
         self::assertTrue($c->ping());
         $tr = $c->startTransaction();
         $st = $c->prepare($tr, 'select current_user from rdb$database');
@@ -142,6 +142,30 @@ final class ConnectionTest extends TestCase
         $c->close();
     }
 
+    /** Firebird 2.5 knows only Legacy_Auth, which is never offered unless named. */
+    public function testFirebird25NeedsLegacyAuth(): void
+    {
+        if (Server::major() >= 3) {
+            self::markTestSkipped('Only for Firebird 2.5');
+        }
+        try {
+            new Connection(Server::options(self::$db, ['authPlugin' => 'Srp256']));
+            self::fail('no exception');
+        } catch (FirebirdException $e) {
+            self::assertSame('28000', $e->sqlState);
+            self::assertStringContainsString('Legacy_Auth', $e->getMessage());
+        }
+        $c = new Connection(Server::options(self::$db, ['authPlugin' => 'Srp256,Legacy_Auth']));
+        self::assertSame([12, 'Legacy_Auth', null, false], [$c->protocol, $c->authPlugin, $c->cryptPlugin, $c->compressed]);
+        try {
+            new Connection(Server::options(self::$db, ['authPlugin' => 'Legacy_Auth', 'wireCrypt' => 'required']));
+            self::fail('no exception');
+        } catch (FirebirdException $e) {
+            self::assertStringContainsStringIgnoringCase('encrypt', $e->getMessage());
+        }
+        $c->close();
+    }
+
     public static function authPlugins(): array
     {
         return [['Srp256'], ['Srp']];
@@ -151,6 +175,9 @@ final class ConnectionTest extends TestCase
     #[DataProvider('authPlugins')]
     public function testWithoutWireEncryption(string $authPlugin): void
     {
+        if (Server::major() < 3) {
+            self::markTestSkipped('Firebird 2.5 has no Srp');
+        }
         try {
             $c = new Connection(Server::options(self::$db, ['wireCrypt' => false, 'authPlugin' => $authPlugin]));
         } catch (FirebirdException $e) {
