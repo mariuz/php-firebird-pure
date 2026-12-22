@@ -59,7 +59,9 @@ final class Server
     /** "host/port:path", as ibase_connect() and the PDO DSN take it */
     public static function name(string $database): string
     {
-        return self::host() . '/' . self::port() . ':' . $database;
+        $host = self::host();
+        // an IPv6 address goes in brackets: "[::1]/3050:path"
+        return (str_contains($host, ':') ? "[$host]" : $host) . '/' . self::port() . ':' . $database;
     }
 
     /** Create an empty database on the server and return its path there. */

@@ -31,7 +31,11 @@ before relying on it.
 
 ## Install
 
-The package is not on Packagist. Add the repository to `composer.json`, or load it without Composer:
+```sh
+composer require mariuz/firebird-pure
+```
+
+Or load it without Composer:
 
 ```php
 require 'path/to/firebird-pure/src/autoload.php';
@@ -434,7 +438,7 @@ information in pieces of at most 32,767 bytes.
   `ISO8859_1`, `ISO8859_2`, `ISO8859_7`, `KOI8R`, `DOS850`, `DOS866` and `TIS620`. For the sets other than UTF8 the tests
   cover text in `VARCHAR`, `CHAR` and text BLOB columns, compared with `pdo_firebird`, not every statement or API. Batches and
   arrays were tested with UTF8 only.
-- IPv6. Slow or unreliable networks; in particular, what compression gains there was not measured. Connections kept open for hours. Many connections at once.
+- IPv6 other than over the loopback address `::1` (see [Tests](#tests)). Slow or unreliable networks; in particular, what compression gains there was not measured. Connections kept open for hours. Many connections at once.
 - Two-phase commits over servers on different machines, and gfix `-two_phase` recovery run where it can reach the client's
   host: the tests have both databases on one server, and the client in another container.
 - Keys of encrypted databases with plugins other than Firebird's examples, and on service manager connections (a backup
@@ -470,6 +474,18 @@ need servers of their own and are skipped without them: `LegacyAuthTest` one wit
 how those servers are set up. Only the Firebird 3 image has the example plugins; for 4 to 6 they were copied from it, with
 links to the newer `libtommath` and `libncurses` they need. The cancel tests need `ext-pcntl`
 (the test image has it); they stop a running statement from a `SIGALRM` handler, with and without compression.
+
+Over IPv6: Docker switches IPv6 off inside containers, so start the server with it switched on and run PHP in the
+server's network namespace, with the host `::1`. On 22 December 2026 the 173 tests passed this way against Firebird 5.0.4,
+the comparisons with `pdo_firebird` and php-firebird and the event connection included:
+
+```sh
+docker run -d --name fb5v6 --sysctl net.ipv6.conf.all.disable_ipv6=0 -e FIREBIRD_ROOT_PASSWORD=masterkey firebirdsql/firebird:5
+docker run --rm --network container:fb5v6 -v "$PWD":/app -w /app -e FB_HOST=::1 -e FB_DIR=/var/lib/firebird/data \
+  fbpure-php:8.6 vendor/bin/phpunit
+```
+
+An IPv6 address goes in brackets in a database name: `[::1]/3050:/data/app.fdb` or `inet6://[::1]:3050//data/app.fdb`.
 
 Earlier on 21 December 2026, after protocol 20 was added: the 73 tests pass with PHP 8.6.1 against Firebird 3.0.14, 4.0.7,
 5.0.4 and 6.0.0.2610 (snapshot), and with PHP 8.1.34 and 8.3.38 against Firebird 6. The wider matrix below is from

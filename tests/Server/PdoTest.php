@@ -81,7 +81,8 @@ final class PdoTest extends TestCase
     public function testUrlDsnWithRole(): void
     {
         $this->dbs[] = $path = Server::createDatabase('pdo');
-        $dsn = 'firebird:dbname=inet://' . Server::host() . ':' . Server::port() . '/' . $path . ';charset=UTF8';
+        $host = str_contains(Server::host(), ':') ? '[' . Server::host() . ']' : Server::host();
+        $dsn = 'firebird:dbname=inet://' . $host . ':' . Server::port() . '/' . $path . ';charset=UTF8';
         $db = new PDO($dsn, Server::user(), Server::password(), Server::auth());
         $db->exec('create role tester');
         $db->exec('grant tester to user ' . Server::user());

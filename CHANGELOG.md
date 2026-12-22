@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Tested over IPv6 (the loopback address `::1`) against Firebird 5.0.4: all tests pass, events included. The tests and the
+  comparison scenarios now put an IPv6 host in brackets when they build a database name.
+- The README says how to install with Composer (`composer require mariuz/firebird-pure`): the package is on Packagist.
+
 ## 0.4.1 (22 December 2026)
 
 Fixed:

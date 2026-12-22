@@ -25,6 +25,10 @@ final class DsnTest extends TestCase
             ['C:/data/x.fdb', 'localhost', 3050, 'C:/data/x.fdb'],
             ['alias', 'localhost', 3050, 'alias'],
             ['[::1]/3051:/data/x.fdb', '::1', 3051, '/data/x.fdb'],
+            ['[::1]:/data/x.fdb', '::1', 3050, '/data/x.fdb'],
+            ['[fd00::5]:C:\\data\\x.fdb', 'fd00::5', 3050, 'C:\\data\\x.fdb'],
+            ['inet6://[::1]:3052/data/x.fdb', '::1', 3052, 'data/x.fdb'],
+            ['inet://[fd00::5]//data/x.fdb', 'fd00::5', 3050, '/data/x.fdb'],
         ];
     }
 

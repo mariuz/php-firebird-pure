@@ -297,7 +297,9 @@ $out['pconnect'] = [$handle($db), ibase_fetch_row(ibase_query($db, 'select 1 fro
 ibase_commit($db);
 
 // services; the calls without output return before the work is done, so each gets a connection and a moment
-[$host, $path] = explode(':', $database, 2);
+// "host/port:path"; an IPv6 host is in brackets and has colons of its own: "[::1]/3050:path"
+preg_match('~^(\[[^\]]*\][^:]*|[^:]*):(.*)$~s', $database, $m);
+[, $host, $path] = $m;
 $attach = static fn () => ibase_service_attach($host, $user, $password);
 $mask = static fn ($text) => is_string($text) ? preg_replace(['~/\S+\.f(db|bk)~', '/\{[0-9A-F-]+\}/', '/\d+/'], ['FILE', 'GUID', 'N'], $text) : $text;
 $svc = $attach();
