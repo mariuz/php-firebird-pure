@@ -26,7 +26,7 @@ before relying on it.
 - `ext-zlib` for wire compression only.
 - `ext-pcntl` only to cancel a running statement from a signal handler (see below).
 - `ext-pdo` (the PDO core, no driver) for the PDO-style API only.
-- A Firebird 3.0 or later server reachable over TCP with Srp or Srp256 authentication.
+- A Firebird 3.0 or later server reachable over TCP with Srp256, Srp or Legacy_Auth authentication.
 
 ## Install
 
@@ -169,7 +169,7 @@ $c->close();
 ```
 
 Connection options: `host`, `port`, `database`, `user`, `password`, `role`, `charset` (default `UTF8`),
-`wireCrypt` (see below), `cryptPlugin` (`ChaCha64`, `ChaCha`, `Arc4`), `authPlugin` (`Srp256`, `Srp`),
+`wireCrypt` (see below), `cryptPlugin` (`ChaCha64`, `ChaCha`, `Arc4`), `authPlugin` (`Srp256`, `Srp`, `Legacy_Auth`, or a list, see below),
 `wireCompression`, `inlineBlobSize`, `maxProtocol`, `statementTimeout`, `idleTimeout` (see below), `timeout`, `timeZone`, `create`, `pageSize`, `nativeTypes`. Errors are `FirebirdPure\FirebirdException`s with
 `sqlState`, `sqlCode` and `gdsCodes`.
 
@@ -177,6 +177,14 @@ Connection options: `host`, `port`, `database`, `user`, `password`, `role`, `cha
 `WireCrypt = Disabled`**, without an error. Use `'wireCrypt' => 'required'` to refuse such a server; naming a
 `cryptPlugin` does the same. `'wireCrypt' => false` switches encryption off. `$connection->cryptPlugin` tells what is in use
 (`null`: nothing). `ibase_connect()` takes these options from `FirebirdPure\Ibase\Runtime::$connectionOptions`.
+
+**Legacy_Auth.** `'authPlugin' => 'Legacy_Auth'` logs in with the password scheme of Firebird 2.5 and older, for users
+that exist only in a legacy security database (`AuthServer` must list `Legacy_Auth`). `'authPlugin' =>
+'Srp256,Srp,Legacy_Auth'` offers all three: the first is tried first, and the server may go on with another of the list, for
+example when the user has no Srp login. Legacy_Auth is never offered unless it is named. It is weak: the server gets a DES
+`crypt()` hash of the password, of which only the first 8 characters count, and since it gives no session key **the
+connection cannot be encrypted** (`'wireCrypt' => 'required'` then fails). `$connection->authPlugin` tells which plugin
+was used.
 
 **Compression.** `'wireCompression' => true` asks for zlib compression of everything after the first handshake packets;
 `$connection->compressed` tells whether the server agreed. It is off by default, as in the Firebird client library. It saves network
@@ -366,7 +374,7 @@ The protocol version is the highest one both sides know; `maxProtocol` (13 to 20
 ## What is implemented in the protocol
 
 - Protocol versions 13 to 20 (Firebird 3.0 uses 15, 4.0 uses 17, 5.0.4 uses 19, the 6.0 snapshot uses 20).
-- Authentication: Srp256 and Srp, including the server asking for the other of the two.
+- Authentication: Srp256, Srp and Legacy_Auth, including the server going on with another plugin of the list offered.
 - Wire encryption: ChaCha64, ChaCha (through OpenSSL) and Arc4.
 - Wire compression (zlib), alone and together with each encryption.
 - Scrollable cursors (protocol 18), BLOBs sent along with the rows (protocol 19), prepare flags (protocol 20).
@@ -385,7 +393,7 @@ The protocol version is the highest one both sides know; `maxProtocol` (13 to 20
 
 ## What is not implemented
 
-- Firebird 2.5 and older (protocol below 13), Legacy_Auth, Win_Sspi and other authentication plugins.
+- Firebird 2.5 and older (protocol below 13), Win_Sspi and other authentication plugins.
 - Embedded and local (non-TCP) connections. Database encryption key callbacks.
 - Persistent connections and connection pooling.
 - 32-bit PHP.
@@ -416,8 +424,9 @@ The image has PHP with `pdo_firebird` and php-firebird 6.1.1, so the comparison 
 extensions those tests are skipped and the rest still runs. Against another server set `FB_HOST`, `FB_PORT`,
 `FB_USER`, `FB_PASSWORD` and `FB_DIR` (a directory on the server where databases may be created).
 
-Result on 21 December 2026, after two-phase commit and the last ibase_* parts were added (after 0.3.0): the 139 tests pass with PHP 8.6.1 against
-Firebird 3.0.14, 4.0.7, 5.0.4 and 6.0.0.2610, and with PHP 8.1.34 against Firebird 5.0.4. The cancel tests need `ext-pcntl`
+Result on 22 December 2026, after Legacy_Auth was added (after 0.3.0): the 149 tests pass with PHP 8.6.1 against
+Firebird 3.0.14, 4.0.7, 5.0.4 and 6.0.0.2610, and with PHP 8.1.34 against Firebird 5.0.4. `LegacyAuthTest` needs a second server with
+Legacy_Auth switched on, named by `FB_LEGACY_HOST` (see the test for its settings); without it, it is skipped. The cancel tests need `ext-pcntl`
 (the test image has it); they stop a running statement from a `SIGALRM` handler, with and without compression.
 
 Earlier on 21 December 2026, after protocol 20 was added: the 73 tests pass with PHP 8.6.1 against Firebird 3.0.14, 4.0.7,

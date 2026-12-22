@@ -49,6 +49,8 @@ final class Connection
     private const OP_DROP_DATABASE = 81;
     private const OP_ROLLBACK_RETAINING = 86;
     private const OP_CONT_AUTH = 92;
+    /** Authentication plugins this driver implements */
+    private const AUTH_PLUGINS = ['Srp256', 'Srp', 'Legacy_Auth'];
     private const OP_PING = 93;
     private const OP_ACCEPT_DATA = 94;
     private const OP_CRYPT = 96;
@@ -157,6 +159,12 @@ final class Connection
     private int $dbHandle = -1;
     /** @var array{0:Srp,1:string,2:string}|null SRP state, login and password, when the login is finished during op_attach */
     private ?array $attachAuth = null;
+    /** The login data of a one-step plugin goes with op_attach */
+    private bool $authInDpb = false;
+    /** Authentication plugins offered to the server */
+    private string $pluginList = 'Srp256,Srp';
+    /** The password, kept until the login is complete, for Legacy_Auth when the server switches to it */
+    private ?string $loginPassword = null;
     private ?string $serverVersion = null;
     /** @var array<int,string>|null */
     private static ?array $messages = null;
@@ -186,7 +194,8 @@ final class Connection
      *  - inlineBlobSize: largest BLOB the server may send along with a row (default and maximum 65535 bytes,
      *    0 to switch it off); needs protocol 19
      *  - maxProtocol: highest protocol version to offer, 13 to 20 (default)
-     *  - authPlugin: "Srp256" (default) or "Srp"
+     *  - authPlugin: "Srp256" (default), "Srp" or "Legacy_Auth", or a list such as "Srp256,Srp,Legacy_Auth": the
+     *    first is tried first, the server may choose any other of the list. One Srp name alone offers Srp256 and Srp
      *  - timeout: seconds for connecting and for every read (default: none)
      *  - statementTimeout: milliseconds any statement may run before the server stops it (Firebird 4+),
      *    see setStatementTimeout(); Statement::$timeout sets it for one statement
@@ -216,10 +225,17 @@ final class Connection
         if (!$wireCrypt && $forcePlugin !== null) {
             throw new \InvalidArgumentException('cryptPlugin makes no sense with wireCrypt switched off');
         }
-        $authPlugin = (string) ($options['authPlugin'] ?? 'Srp256');
-        if ($authPlugin !== 'Srp256' && $authPlugin !== 'Srp') {
-            throw new \InvalidArgumentException("Unsupported authentication plugin '$authPlugin' (Srp256 and Srp are implemented)");
+        $plugins = preg_split('/[\s,;]+/', (string) ($options['authPlugin'] ?? 'Srp256'), -1, \PREG_SPLIT_NO_EMPTY) ?: [];
+        foreach ($plugins as $p) {
+            if (!\in_array($p, self::AUTH_PLUGINS, true)) {
+                throw new \InvalidArgumentException("Unsupported authentication plugin '$p' (Srp256, Srp and Legacy_Auth are implemented)");
+            }
         }
+        if (!$plugins) {
+            throw new \InvalidArgumentException('No authentication plugin given');
+        }
+        $authPlugin = $plugins[0];
+        $this->pluginList = \count($plugins) === 1 && $authPlugin !== 'Legacy_Auth' ? 'Srp256,Srp' : implode(',', array_unique($plugins));
         if ($database === '') {
             throw new \InvalidArgumentException('No database given');
         }
@@ -282,10 +298,11 @@ final class Connection
     {
         $ch = $this->ch;
         $srp = new Srp();
-        $pluginList = 'Srp256,Srp';
+        $pluginList = $this->pluginList;
+        $this->loginPassword = $password;
 
         $param = static fn (int $k, string $v): string => \chr($k) . \chr(\strlen($v)) . $v;
-        $specific = $srp->publicKeyHex();
+        $specific = $authPlugin === 'Legacy_Auth' ? self::legacyHash($password) : $srp->publicKeyHex();
         $uid = $param(self::CNCT_LOGIN, $user)
             . $param(self::CNCT_PLUGIN_NAME, $authPlugin)
             . $param(self::CNCT_PLUGIN_LIST, $pluginList);
@@ -342,9 +359,9 @@ final class Connection
         $authData = '';
         $sessionKey = '';
         if ($isAuthenticated === 0) {
-            if ($plugin !== 'Srp256' && $plugin !== 'Srp') {
+            if (!\in_array($plugin, explode(',', $pluginList), true)) {
                 throw new FirebirdException(
-                    "The server asks for authentication plugin '$plugin'; this driver implements Srp256 and Srp only",
+                    "The server asks for authentication plugin '$plugin'; this connection offers $pluginList",
                     [335545106],
                     -902,
                     '28000'
@@ -354,6 +371,17 @@ final class Connection
                 $login = str_replace('""', '"', substr($user, 1, -1));
             } else {
                 $login = strtoupper($user);
+            }
+            if ($plugin === 'Legacy_Auth') {
+                // one step: the hash of the password. Without a session key there is no wire encryption.
+                $this->authPlugin = $plugin;
+                $authData = self::legacyHash($password);
+                if ($op === self::OP_ACCEPT_DATA) {
+                    // the login is completed by op_attach
+                    $this->authInDpb = true;
+                    return $authData;
+                }
+                $data = 'x'; // nothing more to ask for: the hash goes with op_cont_auth below
             }
             if ($data === '' && $op === self::OP_ACCEPT_DATA) {
                 // another plugin than the one we started with, and no encryption: the login continues in op_attach
@@ -374,23 +402,32 @@ final class Connection
                     throw new FirebirdException("Unexpected reply during authentication: operation $op2");
                 }
                 $data = $ch->readBuffer();
+                $plugin2 = $ch->readBuffer();
                 $ch->readBuffer();
                 $ch->readBuffer();
-                $ch->readBuffer();
+                if ($plugin2 === 'Legacy_Auth' && \in_array($plugin2, explode(',', $pluginList), true)) {
+                    // the Srp login failed and the server goes on with Legacy_Auth
+                    $plugin = $plugin2;
+                    $authData = self::legacyHash($password);
+                    $data = 'x';
+                }
             }
             if ($data === '') {
                 throw new FirebirdException('Your user name and password are not defined. Ask your database administrator to set up a Firebird login.', [335544472], -902, '28000');
             }
-            [$proof, $sessionKey] = $srp->proof($login, $password, $data, $plugin === 'Srp256' ? 'sha256' : 'sha1');
-            $authData = bin2hex($proof);
+            if ($plugin !== 'Legacy_Auth') {
+                [$proof, $sessionKey] = $srp->proof($login, $password, $data, $plugin === 'Srp256' ? 'sha256' : 'sha1');
+                $authData = bin2hex($proof);
+            }
         }
-        $this->authPlugin = $plugin;
+        // when the login was complete with op_connect the server names no plugin: it was the first one
+        $this->authPlugin = $plugin !== '' ? $plugin : $authPlugin;
 
         if ($op === self::OP_COND_ACCEPT) {
             $ch->write(pack('N', self::OP_CONT_AUTH)
                 . self::xdrBytes($authData) . self::xdrBytes($plugin)
                 . self::xdrBytes($pluginList) . self::xdrBytes(''));
-            $op2 = $ch->readInt();
+            $op2 = $this->legacyFallback($ch->readInt());
             if ($op2 !== self::OP_RESPONSE) {
                 throw new FirebirdException('Your user name and password are not defined. Ask your database administrator to set up a Firebird login.', [335544472], -902, '28000');
             }
@@ -483,8 +520,8 @@ final class Connection
         if ($authData !== null) {
             $dpb .= $item(self::DPB_SPECIFIC_AUTH_DATA, $authData);
         }
-        if ($this->attachAuth !== null) {
-            $dpb .= $item(self::DPB_AUTH_PLUGIN_NAME, $this->authPlugin) . $item(self::DPB_AUTH_PLUGIN_LIST, 'Srp256,Srp');
+        if ($this->attachAuth !== null || $this->authInDpb) {
+            $dpb .= $item(self::DPB_AUTH_PLUGIN_NAME, $this->authPlugin) . $item(self::DPB_AUTH_PLUGIN_LIST, $this->pluginList);
         }
         if ($this->protocol >= 16) {
             if (($options['timeZone'] ?? '') !== '') {
@@ -522,8 +559,8 @@ final class Connection
             . $item(118, '')
             . ($role !== '' ? $item(self::DPB_SQL_ROLE_NAME, $role) : '')
             . ($authData !== null ? $item(111, $authData) : '');
-        if ($wide) {
-            $spb .= $item(116, $this->authPlugin) . $item(117, 'Srp256,Srp');
+        if ($wide || $this->authInDpb) {
+            $spb .= $item(116, $this->authPlugin) . $item(117, $this->pluginList);
         }
         $this->ch->write(pack('N2', self::OP_SERVICE_ATTACH, 0) . self::xdrBytes($name) . self::xdrBytes($spb));
         $this->finishAttach();
@@ -543,17 +580,65 @@ final class Connection
                 throw new FirebirdException("Unexpected reply during authentication: operation $op");
             }
             $data = $this->ch->readBuffer();
-            $this->ch->readBuffer(); // plugin
+            $plugin = $this->ch->readBuffer();
             $this->ch->readBuffer(); // plugin list
             $this->ch->readBuffer(); // keys
-            if ($data === '') {
-                throw new FirebirdException('Your user name and password are not defined. Ask your database administrator to set up a Firebird login.', [335544472], -902, '28000');
+            if ($plugin === 'Legacy_Auth' && \in_array($plugin, explode(',', $this->pluginList), true)) {
+                $this->authPlugin = $plugin;
+                $answer = self::legacyHash($password);
+            } else {
+                if ($data === '') {
+                    throw new FirebirdException('Your user name and password are not defined. Ask your database administrator to set up a Firebird login.', [335544472], -902, '28000');
+                }
+                [$proof] = $srp->proof($login, $password, $data, $this->authPlugin === 'Srp256' ? 'sha256' : 'sha1');
+                $answer = bin2hex($proof);
             }
-            [$proof] = $srp->proof($login, $password, $data, $this->authPlugin === 'Srp256' ? 'sha256' : 'sha1');
-            $this->ch->write(pack('N', self::OP_CONT_AUTH) . self::xdrBytes(bin2hex($proof))
-                . self::xdrBytes($this->authPlugin) . self::xdrBytes('Srp256,Srp') . self::xdrBytes(''));
+            $this->ch->write(pack('N', self::OP_CONT_AUTH) . self::xdrBytes($answer)
+                . self::xdrBytes($this->authPlugin) . self::xdrBytes($this->pluginList) . self::xdrBytes(''));
         }
-        [$this->dbHandle] = $this->response();
+        try {
+            // the server may switch to Legacy_Auth when the Srp login failed
+            $op = $this->legacyFallback($this->nextOp());
+            if ($op !== self::OP_RESPONSE) {
+                $this->ch->close();
+                throw new FirebirdException("Protocol error: expected a response, got operation $op");
+            }
+            [$this->dbHandle] = $this->parseResponse();
+        } finally {
+            $this->authInDpb = false;
+            $this->loginPassword = null;
+        }
+    }
+
+    /**
+     * Legacy_Auth sends the traditional DES crypt() of the password with the salt "9z", without the salt,
+     * as fbclient does. Only the first 8 characters of the password count.
+     */
+    private static function legacyHash(string $password): string
+    {
+        return substr(crypt($password, '9z'), 2);
+    }
+
+    /**
+     * When Srp fails and the connection offers Legacy_Auth, the server may switch to it with op_cont_auth:
+     * answer with the hash and return the operation that follows.
+     */
+    private function legacyFallback(int $op): int
+    {
+        if ($op !== self::OP_CONT_AUTH || !\in_array('Legacy_Auth', explode(',', $this->pluginList), true)) {
+            return $op;
+        }
+        $this->ch->readBuffer(); // data
+        $plugin = $this->ch->readBuffer();
+        $this->ch->readBuffer(); // plugin list
+        $this->ch->readBuffer(); // keys
+        if ($plugin !== 'Legacy_Auth') {
+            throw new FirebirdException("Unexpected reply during authentication: plugin $plugin");
+        }
+        $this->authPlugin = $plugin;
+        $this->ch->write(pack('N', self::OP_CONT_AUTH) . self::xdrBytes(self::legacyHash((string) $this->loginPassword))
+            . self::xdrBytes($plugin) . self::xdrBytes($this->pluginList) . self::xdrBytes(''));
+        return $this->ch->readInt();
     }
 
     private static function charsetWidthByName(string $name): int

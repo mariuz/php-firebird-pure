@@ -14,6 +14,9 @@
   for item as php-firebird does: a flag left out leaves that setting to the server (before, `IBASE_COMMITTED` alone meant
   `IBASE_REC_VERSION`, now it means the server's default, as in php-firebird). The results agree with php-firebird 6.1.1.
 - Low-level: `Statement::setCursorName()`, and the connection option `databaseCharset` for creating a database.
+- **Legacy_Auth** logins, for users of a legacy security database: `'authPlugin' => 'Legacy_Auth'`, or a list such as
+  `'Srp256,Srp,Legacy_Auth'` from which the server may choose. Such a connection is not encrypted. It is never offered unless
+  named.
 
 ## 0.3.0 (21 December 2026)
 

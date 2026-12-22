@@ -91,6 +91,7 @@ foreach (glob(rtrim($dataDir, '/') . '/*', GLOB_ONLYDIR) ?: [] as $dir) {
             'Batch API of Firebird 4' => ['Batch API'],
             'Events' => ['Events (POST_EVENT)'],
             'Statement timeouts, cancelling a statement' => ['Statement timeouts', 'Cancelling a running statement'],
+            'Legacy_Auth, Win_Sspi and other plugins' => ['Legacy_Auth authentication', 'Win_Sspi and other plugins'],
         ][$f['feature']] ?? [$f['feature']];
         foreach ($names as $name) {
             $features[] = ['feature' => $name] + $f;
