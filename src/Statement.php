@@ -371,9 +371,10 @@ final class Statement
                     $blr .= "\x0f" . pack('v2', $c->subType & 0xFF, $len); // blr_text2
                     $wire = $len;
                     $width = Connection::charsetWidthById($c->subType);
-                    if ($width > 2) { // UTF8, UNICODE_FSS (and GB18030, counted as if it were UTF-8)
+                    if ($width > 1) {
+                        // multi-byte: the characters it holds, and the character set to count them in
                         $kind = self::K_TEXT_MB;
-                        $extra = intdiv($len, $width);
+                        $extra = intdiv($len, $width) | (($c->subType & 0xFF) << 16);
                     } else {
                         $kind = self::K_TEXT;
                     }
@@ -1126,9 +1127,9 @@ final class Statement
                     break;
                 case 15: // K_TEXT_MB: CHAR(n) of a multi-byte character set arrives padded to n * width bytes
                     $v = rtrim(substr($buf, $pos, $ln), ' ');
-                    // characters = bytes that are not UTF-8 continuation bytes
-                    $chars = \strlen(preg_replace('/[\x80-\xBF]+/', '', $v) ?? $v);
-                    $row[] = $chars < $this->extra[$i] ? $v . str_repeat(' ', $this->extra[$i] - $chars) : $v;
+                    $n = $this->extra[$i] & 0xFFFF;
+                    $chars = Connection::charCount($v, $this->extra[$i] >> 16);
+                    $row[] = $chars < $n ? $v . str_repeat(' ', $n - $chars) : $v;
                     break;
                 case 16: // K_TIMESTAMP_TZ: UTC date and time, zone id, and with the extended form the offset in minutes
                     $row[] = $this->timestampTz(substr($buf, $pos, $ln));

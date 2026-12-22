@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.1 (22 December 2026)
+
+Fixed:
+
+- **`CHAR` columns with a multi-byte connection character set other than UTF8** (`SJIS_0208`, `EUCJ_0208`, `CP943C`,
+  `KSC_5601`, `BIG_5`, `GB_2312`, `GBK`, `GB18030`). With the double-byte sets a `CHAR(6)` holding 3 characters came back
+  with 6 spaces after them instead of 3; with `GB18030` the spaces were missing. Values are now padded to the declared
+  number of characters, as in `pdo_firebird` and php-firebird. The same applies to `CHAR` elements of arrays. `UTF8`,
+  `UNICODE_FSS` and the single-byte sets were not affected.
+
+Tested: the connection character sets above and 12 more single-byte ones, against Firebird 2.5 to 6, compared with
+`pdo_firebird` (`tests/scenarios/charsets.php`).
+
 ## 0.4.0 (22 December 2026)
 
 - **Transactions over several databases**, committed in two phases: `FirebirdPure\DistributedTransaction`, and

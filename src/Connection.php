@@ -718,6 +718,43 @@ final class Connection
         return 1;
     }
 
+    /** The ids of the multi-byte character sets by name. */
+    private const MULTIBYTE_IDS = [
+        'UNICODE_FSS' => 3, 'UTF8' => 4, 'SJIS_0208' => 5, 'EUCJ_0208' => 6, 'KSC_5601' => 44, 'BIG_5' => 56,
+        'GB_2312' => 57, 'GBK' => 67, 'CP943C' => 68, 'GB18030' => 69,
+    ];
+
+    /** The number of characters in a string of a character set, given by id (or by name). */
+    public static function charCount(string $v, int|string $charset): int
+    {
+        $id = \is_string($charset) ? (self::MULTIBYTE_IDS[$charset] ?? 0) : $charset & 0xFF;
+        switch ($id) {
+            case 3:
+            case 4:
+                // bytes that are not UTF-8 continuation bytes
+                return \strlen(preg_replace('/[\x80-\xBF]+/', '', $v) ?? $v);
+            case 5:  // SJIS_0208
+            case 68: // CP943C
+                $re = '/[\x81-\x9F\xE0-\xFC][\x00-\xFF]|[\x00-\xFF]/s';
+                break;
+            case 6:  // EUCJ_0208
+                $re = '/\x8F[\x00-\xFF]{2}|[\x8E\xA1-\xFE][\x00-\xFF]|[\x00-\xFF]/s';
+                break;
+            case 69: // GB18030: two or four bytes
+                $re = '/[\x81-\xFE][\x30-\x39][\x81-\xFE][\x30-\x39]|[\x81-\xFE][\x00-\xFF]|[\x00-\xFF]/s';
+                break;
+            case 44: // KSC_5601
+            case 56: // BIG_5
+            case 57: // GB_2312
+            case 67: // GBK
+                $re = '/[\x81-\xFE][\x00-\xFF]|[\x00-\xFF]/s';
+                break;
+            default:
+                return \strlen($v);
+        }
+        return (int) preg_match_all($re, $v);
+    }
+
     /** @var string[]|null */
     private static ?array $zones = null;
 

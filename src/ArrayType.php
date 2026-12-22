@@ -252,7 +252,7 @@ final class ArrayType
 
     private function padChar(string $v): string
     {
-        $chars = $this->conn->charsetWidth > 2 ? \strlen(preg_replace('/[\x80-\xBF]+/', '', $v) ?? $v) : \strlen($v);
+        $chars = Connection::charCount($v, $this->conn->charset);
         return $chars < $this->chars ? $v . str_repeat(' ', $this->chars - $chars) : $v;
     }
 

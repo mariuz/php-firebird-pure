@@ -12,7 +12,7 @@ It has three faces:
 | ibase style | `php-firebird` (the `interbase` extension) | `ibase_*()` and `fbird_*()` functions, defined only when the extension is not loaded |
 | Low level | — | `FirebirdPure\Connection`, `FirebirdPure\Statement` |
 
-Status: version 0.4.0, new code. It passes its tests against Firebird 2.5, 3.0, 4.0, 5.0 and a
+Status: version 0.4.1, new code. It passes its tests against Firebird 2.5, 3.0, 4.0, 5.0 and a
 6.0 snapshot, and it has not been used in production by anyone. Read
 [What is not implemented](#what-is-not-implemented) and [What was not tested](#what-was-not-tested)
 before relying on it.
@@ -429,8 +429,11 @@ information in pieces of at most 32,767 bytes.
 ## What was not tested
 
 - PHP on Windows or macOS as the client. Development was on Windows, but PHP always ran in Linux containers.
-- Connection character sets other than `UTF8`, `NONE`, `WIN1250`, `WIN1251`, `WIN1252` and `ISO8859_1`; no multi-byte
-  set except UTF8.
+- Connection character sets other than those of the tests: `UTF8`, `NONE`, `UNICODE_FSS`, the multi-byte `SJIS_0208`,
+  `EUCJ_0208`, `CP943C`, `KSC_5601`, `BIG_5`, `GB_2312`, `GBK` and `GB18030`, and the single-byte `WIN1250` to `WIN1258`,
+  `ISO8859_1`, `ISO8859_2`, `ISO8859_7`, `KOI8R`, `DOS850`, `DOS866` and `TIS620`. For the sets other than UTF8 the tests
+  cover text in `VARCHAR`, `CHAR` and text BLOB columns, compared with `pdo_firebird`, not every statement or API. Batches and
+  arrays were tested with UTF8 only.
 - IPv6. Slow or unreliable networks; in particular, what compression gains there was not measured. Connections kept open for hours. Many connections at once.
 - Two-phase commits over servers on different machines, and gfix `-two_phase` recovery run where it can reach the client's
   host: the tests have both databases on one server, and the client in another container.
@@ -457,7 +460,7 @@ The image has PHP with `pdo_firebird` and php-firebird 6.1.1, so the comparison 
 extensions those tests are skipped and the rest still runs. Against another server set `FB_HOST`, `FB_PORT`,
 `FB_USER`, `FB_PASSWORD` and `FB_DIR` (a directory on the server where databases may be created).
 
-Result on 22 December 2026, version 0.4.0: the 158 tests pass with PHP 8.6.1 against Firebird 3.0.14, 4.0.7, 5.0.4 and
+Result on 22 December 2026, version 0.4.1: the 173 tests pass with PHP 8.6.1 against Firebird 3.0.14, 4.0.7, 5.0.4 and
 6.0.0.2610, and with PHP 8.1.34 against Firebird 5.0.4. Against Firebird 2.5.9 (`docker/up.sh 25`, then `FB_HOST=fbpure-fb25
 FB_DIR=/firebird/data FB_AUTH_PLUGIN=Legacy_Auth`) they pass with PHP 8.6.1, the comparisons with `pdo_firebird` and
 php-firebird included; 66 are skipped there, nearly all for what Firebird 2.5 does not have (protocols 13 and later, Srp,

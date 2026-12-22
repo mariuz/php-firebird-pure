@@ -98,6 +98,57 @@ final class PdoTest extends TestCase
         self::assertSame('firebird', $out['driver']);
     }
 
+    /** @return array<string,mixed> */
+    private function charsets(string $class): array
+    {
+        $this->dbs[] = $db = Server::createDatabase('pdocs');
+        $dsn = 'firebird:dbname=' . Server::name($db);
+        $scenario = require \dirname(__DIR__) . '/scenarios/charsets.php';
+        $extra = $class === PDO::class ? Server::auth() : [];
+        return $scenario(static fn (string $cs) => new $class("$dsn;charset=$cs", Server::user(), Server::password(), $extra), Server::major());
+    }
+
+    /** Text read in each connection character set can be written back unchanged, and too long text is refused. */
+    public function testCharsetsRoundTrip(): void
+    {
+        $out = $this->charsets(PDO::class);
+        foreach ($out as $label => $value) {
+            [$set, $step] = explode(' ', $label, 2);
+            if ($step === 'write back') {
+                self::assertSame(2, $value, $label);
+            } elseif ($step === 'read utf8') {
+                self::assertCount(2, $value, $label);
+                self::assertSame(\array_slice($value[0], 1), \array_slice($value[1], 1), $label);
+            } elseif ($step === 'too long' && $set !== 'UNICODE_FSS') {
+                // a data exception: 22001, or 22000 from Firebird 2.5 and 3 for some sets. UNICODE_FSS is left out:
+                // Firebird 2.5 and 3 count its length in bytes and take the value
+                self::assertSame('PDOException', $value[0] ?? null, $label);
+                self::assertStringStartsWith('22', (string) $value[1], $label);
+            }
+        }
+    }
+
+    /** The character set scenario through pdo_firebird and through this library must give the same results. */
+    public function testSameCharsetResultsAsPdoFirebird(): void
+    {
+        if (!\extension_loaded('pdo_firebird')) {
+            self::markTestSkipped('pdo_firebird is not loaded, nothing to compare with');
+        }
+        if (PHP_VERSION_ID < 80400) {
+            // the pdo_firebird of PHP 8.3 and older pads CHAR columns of UNICODE_FSS differently
+            self::markTestSkipped('The comparison is written for pdo_firebird of PHP 8.4 and later');
+        }
+        $ext = $this->charsets(\PDO::class);
+        $pure = $this->charsets(PDO::class);
+        $different = [];
+        foreach ($ext as $label => $value) {
+            if ($value !== ($pure[$label] ?? null)) {
+                $different[$label] = ['pdo_firebird' => $value, 'firebird-pure' => $pure[$label] ?? null];
+            }
+        }
+        self::assertSame([], $different, (string) json_encode($different, JSON_PRETTY_PRINT));
+    }
+
     /** The same scenario through pdo_firebird and through this library must give the same results. */
     public function testSameResultsAsPdoFirebird(): void
     {
