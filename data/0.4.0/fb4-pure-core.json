@@ -1,0 +1,243 @@
+{
+    "driver": "pure-core",
+    "options": null,
+    "driverVersion": "firebird-pure 0.4.0 (FirebirdPure\\Connection)",
+    "jit": false,
+    "php": "8.6.1 ZTS, Linux",
+    "bigint": "gmp",
+    "server": "LI-V4.0.7.3271 Firebird 4.0",
+    "serverMajor": 4,
+    "connection": {
+        "protocol": "P17",
+        "crypt": "ChaCha64",
+        "compressed": false,
+        "auth": "Srp256"
+    },
+    "machine": {
+        "cpu": "AMD EPYC 9V45 96-Core Processor",
+        "cores": 4,
+        "memoryGb": 15.6,
+        "kernel": "7.0.0-1024-azure",
+        "arch": "x86_64"
+    },
+    "loadAverageAtStart": 1.69,
+    "date": "2026-12-22T17:16:26Z",
+    "tests": {
+        "connect": {
+            "title": "Connect, attach, detach",
+            "warmup": 4.929,
+            "wall": [
+                4.906,
+                4.662,
+                4.566,
+                4.699,
+                4.574
+            ],
+            "cpu": [
+                0.711,
+                0.697,
+                0.65,
+                0.642,
+                0.637
+            ]
+        },
+        "select1": {
+            "title": "1,000 × SELECT 1 FROM RDB$DATABASE, a new statement each time",
+            "warmup": 148.595,
+            "wall": [
+                150.418,
+                154.142,
+                143.229,
+                153.25,
+                149.292
+            ],
+            "cpu": [
+                45.609,
+                49.227,
+                45.502,
+                51.981,
+                48.389
+            ]
+        },
+        "prepared": {
+            "title": "1,000 × one prepared SELECT with a parameter",
+            "warmup": 49.673,
+            "wall": [
+                50.365,
+                47.895,
+                48.706,
+                47.796,
+                46.06
+            ],
+            "cpu": [
+                20.081,
+                19.559,
+                19.446,
+                19.409,
+                17.073
+            ]
+        },
+        "insert": {
+            "title": "Insert 5,000 rows, 9 parameters, one prepared statement, commit",
+            "warmup": 269.39,
+            "wall": [
+                267.681,
+                261.579,
+                268.703,
+                259.347,
+                264.166
+            ],
+            "cpu": [
+                105.372,
+                101.225,
+                105.599,
+                102.911,
+                105.076
+            ]
+        },
+        "fetch10k": {
+            "title": "Fetch 10,000 rows, 8 columns of mixed types",
+            "warmup": 26.809,
+            "wall": [
+                23.17,
+                16.428,
+                16.251,
+                16.094,
+                16.402
+            ],
+            "cpu": [
+                21.352,
+                14.49,
+                14.377,
+                14.239,
+                14.544
+            ]
+        },
+        "fetch100k": {
+            "title": "Fetch 100,000 rows, 8 columns of mixed types",
+            "warmup": 148.771,
+            "wall": [
+                144.038,
+                136.451,
+                144.439,
+                137.947,
+                136.016
+            ],
+            "cpu": [
+                137.666,
+                129.912,
+                137.581,
+                130.929,
+                129.175
+            ]
+        },
+        "smallblobs": {
+            "title": "Fetch 2,000 rows, each with a text BLOB of 500 characters",
+            "warmup": 176.103,
+            "wall": [
+                155.486,
+                162.962,
+                159.82,
+                164.185,
+                169.803
+            ],
+            "cpu": [
+                66.187,
+                72.867,
+                70.005,
+                71.778,
+                77.68
+            ]
+        },
+        "blobw1": {
+            "title": "Write a 1 MB BLOB, commit",
+            "warmup": 16.8,
+            "wall": [
+                16.821,
+                16.679,
+                16.74,
+                16.551,
+                16.703
+            ],
+            "cpu": [
+                2.515,
+                2.461,
+                2.483,
+                2.327,
+                2.34
+            ]
+        },
+        "blobr1": {
+            "title": "Read a 1 MB BLOB",
+            "warmup": 8.099,
+            "wall": [
+                7.513,
+                7.45,
+                7.456,
+                7.426,
+                7.058
+            ],
+            "cpu": [
+                5.173,
+                5.151,
+                5.165,
+                5.148,
+                4.8
+            ]
+        },
+        "blobw10": {
+            "title": "Write a 10 MB BLOB, commit",
+            "warmup": 152.754,
+            "wall": [
+                158.317,
+                159.172,
+                153.571,
+                156.008,
+                156.271
+            ],
+            "cpu": [
+                24.425,
+                21.769,
+                21.759,
+                21.815,
+                23.691
+            ]
+        },
+        "blobr10": {
+            "title": "Read a 10 MB BLOB",
+            "warmup": 65.411,
+            "wall": [
+                69.31,
+                65.182,
+                70.626,
+                66.79,
+                65.756
+            ],
+            "cpu": [
+                52.965,
+                51.544,
+                55.174,
+                51.644,
+                50.549
+            ]
+        },
+        "fetchfb4": {
+            "title": "Fetch 10,000 rows of INT128, DECFLOAT(34), TIMESTAMP WITH TIME ZONE",
+            "warmup": 41.123,
+            "wall": [
+                35.534,
+                35.145,
+                34.905,
+                34.215,
+                33.579
+            ],
+            "cpu": [
+                34.244,
+                33.804,
+                33.601,
+                32.95,
+                32.382
+            ]
+        }
+    }
+}
