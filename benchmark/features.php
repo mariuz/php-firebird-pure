@@ -22,6 +22,7 @@ $features = [
     ['area' => 'Servers and protocol', 'feature' => 'Legacy_Auth authentication', 'status' => 'yes', 'note' => 'only when named; no wire encryption'],
     ['area' => 'Servers and protocol', 'feature' => 'Win_Sspi and other plugins', 'status' => 'no'],
     ['area' => 'Servers and protocol', 'feature' => 'Wire encryption: ChaCha64, ChaCha, Arc4', 'status' => 'yes', 'note' => 'ChaCha needs ext-openssl'],
+    ['area' => 'Servers and protocol', 'feature' => 'Keys of encrypted databases (crypt callback)', 'status' => 'yes', 'note' => 'tested with the example plugins'],
     ['area' => 'Servers and protocol', 'feature' => 'Wire compression (zlib)', 'status' => 'yes', 'note' => 'needs ext-zlib; off by default'],
     ['area' => 'Servers and protocol', 'feature' => 'Scrollable cursors (protocol 18)', 'status' => 'yes', 'note' => 'Firebird 5 and later'],
     ['area' => 'Servers and protocol', 'feature' => 'BLOBs sent with the rows (protocol 19)', 'status' => 'yes', 'note' => 'Firebird 5 (tested with 5.0.4)'],

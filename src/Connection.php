@@ -56,6 +56,7 @@ final class Connection
     private const OP_CRYPT = 96;
     private const OP_COND_ACCEPT = 98;
     private const OP_INLINE_BLOB = 114;
+    private const OP_CRYPT_KEY_CALLBACK = 97;
     private const OP_CANCEL = 91;
     private const OP_QUE_EVENTS = 48;
     private const OP_CANCEL_EVENTS = 49;
@@ -170,6 +171,8 @@ final class Connection
     private static ?array $messages = null;
     /** True when the server agreed to wire compression */
     public bool $compressed = false;
+    /** @var string|\Closure(string,int):string|null the key of an encrypted database, or what computes it */
+    private string|\Closure|null $cryptKey = null;
     /** BLOBs up to this size (at most 65535 bytes, segment headers included) come along with the rows; 0: never */
     public int $inlineBlobSize = 65535;
     /**
@@ -204,6 +207,9 @@ final class Connection
      *  - create: true to create the database instead of attaching; pageSize (default 8192); databaseCharset, the
      *    default character set of the new database (default: charset; '' leaves it to the server: NONE)
      *  - timeZone: session time zone (Firebird 4+)
+     *  - cryptKey: for an encrypted database whose key the server asks the client for: the key as a string, or a
+     *    callable(string $data, int $maxLength): string that is given what the server's plugin sends and returns the
+     *    answer. Without it the answer is empty, as with fbclient when no callback is set
      *  - nativeTypes: false (default) asks a Firebird 4+ server to send DECFLOAT as VARCHAR and the
      *    WITH TIME ZONE types together with their offset; true leaves them as they are (DECFLOAT then
      *    comes as raw bytes, and local times are computed with PHP's time zone database)
@@ -250,6 +256,11 @@ final class Connection
             throw new \RuntimeException('Wire compression needs the zlib extension');
         }
 
+        $key = $options['cryptKey'] ?? null;
+        if ($key !== null && !\is_string($key) && !\is_callable($key)) {
+            throw new \InvalidArgumentException('cryptKey must be a string or a callable');
+        }
+        $this->cryptKey = \is_callable($key) ? \Closure::fromCallable($key) : $key;
         $this->host = $host;
         $this->port = $port;
         $this->ioTimeout = (float) ($options['timeout'] ?? 0);
@@ -703,6 +714,26 @@ final class Connection
      *
      * @internal
      */
+    /** The server's database encryption plugin asks for the key: answer with the cryptKey option. */
+    private function answerKeyCallback(): void
+    {
+        $ch = $this->ch;
+        $data = $ch->readBuffer();
+        // the size of the answer the plugin expects: sent from protocol 14 on, and during the handshake
+        $withLength = $this->protocol >= 14 || $this->protocol === 0;
+        $max = $withLength ? (int) $ch->readInt() : 0;
+        if ($max > 0x7FFFFFFF) {
+            $max -= 0x100000000; // a negative short
+        }
+        if ($max <= 0) {
+            $max = 1;
+        }
+        $key = $this->cryptKey;
+        $answer = $key instanceof \Closure ? (string) $key($data, $max) : (string) $key;
+        $ch->write(pack('N', self::OP_CRYPT_KEY_CALLBACK) . self::xdrBytes(substr($answer, 0, $max)) . ($withLength ? pack('N', 0) : ''));
+        $ch->flush();
+    }
+
     public function nextOp(): int
     {
         $ch = $this->ch;
@@ -716,6 +747,10 @@ final class Connection
                 $id = $ch->readBytes(8);
                 $ch->readBuffer(); // the reply to isc_blob_info
                 $this->inlineBlobs[$id] = self::joinSegments($ch->readBuffer());
+                continue;
+            }
+            if ($op === self::OP_CRYPT_KEY_CALLBACK) {
+                $this->answerKeyCallback();
                 continue;
             }
             if ($op === self::OP_RESPONSE && $this->lazy > 0) {

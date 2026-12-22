@@ -17,6 +17,8 @@
 - **Legacy_Auth** logins, for users of a legacy security database: `'authPlugin' => 'Legacy_Auth'`, or a list such as
   `'Srp256,Srp,Legacy_Auth'` from which the server may choose. Such a connection is not encrypted. It is never offered unless
   named.
+- **Keys of encrypted databases**: the option `cryptKey` (a string or a callable) answers the server's database
+  encryption plugin when it asks the client for the key, as fbclient's crypt callback does.
 
 ## 0.3.0 (21 December 2026)
 

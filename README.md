@@ -94,7 +94,7 @@ value for value and type for type. That covers:
 - Message texts come from a table built into this library (Firebird 5.0.4 texts, plus codes that are new in
   Firebird 6). A server with newer or translated messages does not change them.
 - Extra connection options, given by name in the options array: `wireCrypt`, `cryptPlugin`, `authPlugin`,
-  `timeout`, `timeZone`, `wireCompression`, `inlineBlobSize`, `maxProtocol`, `statementTimeout`, `idleTimeout`. `$db->getConnection()` returns the low-level connection.
+  `timeout`, `timeZone`, `wireCompression`, `inlineBlobSize`, `maxProtocol`, `statementTimeout`, `idleTimeout`, `cryptKey`. `$db->getConnection()` returns the low-level connection.
 - The `pdo_firebird` of PHP 8.3 and older was not compared: it behaves differently in places, transactions for
   example. This class follows the newer one on every PHP version.
 
@@ -170,13 +170,21 @@ $c->close();
 
 Connection options: `host`, `port`, `database`, `user`, `password`, `role`, `charset` (default `UTF8`),
 `wireCrypt` (see below), `cryptPlugin` (`ChaCha64`, `ChaCha`, `Arc4`), `authPlugin` (`Srp256`, `Srp`, `Legacy_Auth`, or a list, see below),
-`wireCompression`, `inlineBlobSize`, `maxProtocol`, `statementTimeout`, `idleTimeout` (see below), `timeout`, `timeZone`, `create`, `pageSize`, `nativeTypes`. Errors are `FirebirdPure\FirebirdException`s with
+`wireCompression`, `inlineBlobSize`, `maxProtocol`, `statementTimeout`, `idleTimeout` (see below), `cryptKey` (see below), `timeout`, `timeZone`, `create`, `pageSize`, `nativeTypes`. Errors are `FirebirdPure\FirebirdException`s with
 `sqlState`, `sqlCode` and `gdsCodes`.
 
 **Encryption.** By default the session is encrypted when the server offers it, and is **in clear when the server has
 `WireCrypt = Disabled`**, without an error. Use `'wireCrypt' => 'required'` to refuse such a server; naming a
 `cryptPlugin` does the same. `'wireCrypt' => false` switches encryption off. `$connection->cryptPlugin` tells what is in use
 (`null`: nothing). `ibase_connect()` takes these options from `FirebirdPure\Ibase\Runtime::$connectionOptions`.
+
+**Encrypted databases.** When a database is encrypted with a plugin whose key holder asks the client for the key
+(`KeyHolderPlugin` in firebird.conf), give the key with `'cryptKey' => $key`, or a callable `fn (string $data, int
+$maxLength): string` that gets what the server's plugin sends and returns the answer. The server asks during the attach,
+and may ask again later; without the option the answer is empty and the attach fails. It does what the callback set with
+fbclient's `IProvider::setDbCryptCallback()` does. It was tested only with the example plugins of
+Firebird (DbCrypt_example and CryptKeyHolder_example), whose key is one byte; commercial plugins may send other data. The
+key travels inside the wire connection, so it is protected only when the connection is encrypted.
 
 **Legacy_Auth.** `'authPlugin' => 'Legacy_Auth'` logs in with the password scheme of Firebird 2.5 and older, for users
 that exist only in a legacy security database (`AuthServer` must list `Legacy_Auth`). `'authPlugin' =>
@@ -394,7 +402,7 @@ The protocol version is the highest one both sides know; `maxProtocol` (13 to 20
 ## What is not implemented
 
 - Firebird 2.5 and older (protocol below 13), Win_Sspi and other authentication plugins.
-- Embedded and local (non-TCP) connections. Database encryption key callbacks.
+- Embedded and local (non-TCP) connections.
 - Persistent connections and connection pooling.
 - 32-bit PHP.
 
@@ -406,6 +414,8 @@ The protocol version is the highest one both sides know; `maxProtocol` (13 to 20
 - IPv6. Slow or unreliable networks; in particular, what compression gains there was not measured. Connections kept open for hours. Many connections at once.
 - Two-phase commits over servers on different machines, and gfix `-two_phase` recovery run where it can reach the client's
   host: the tests have both databases on one server, and the client in another container.
+- Keys of encrypted databases with plugins other than Firebird's examples, and on service manager connections (a backup
+  of an encrypted database, for example). On Firebird 4 to 6 the example plugins were the builds of the Firebird 3 image.
 - Frameworks and libraries built on PDO (Doctrine DBAL, Laravel, ...). No claim is made that they work.
 - Real applications written for php-firebird.
 
@@ -424,9 +434,12 @@ The image has PHP with `pdo_firebird` and php-firebird 6.1.1, so the comparison 
 extensions those tests are skipped and the rest still runs. Against another server set `FB_HOST`, `FB_PORT`,
 `FB_USER`, `FB_PASSWORD` and `FB_DIR` (a directory on the server where databases may be created).
 
-Result on 22 December 2026, after Legacy_Auth was added (after 0.3.0): the 149 tests pass with PHP 8.6.1 against
-Firebird 3.0.14, 4.0.7, 5.0.4 and 6.0.0.2610, and with PHP 8.1.34 against Firebird 5.0.4. `LegacyAuthTest` needs a second server with
-Legacy_Auth switched on, named by `FB_LEGACY_HOST` (see the test for its settings); without it, it is skipped. The cancel tests need `ext-pcntl`
+Result on 22 December 2026, after Legacy_Auth and keys of encrypted databases were added (after 0.3.0): the 157 tests pass
+with PHP 8.6.1 against Firebird 3.0.14, 4.0.7, 5.0.4 and 6.0.0.2610, and with PHP 8.1.34 against Firebird 5.0.4. Two tests
+need servers of their own and are skipped without them: `LegacyAuthTest` one with Legacy_Auth switched on, named by
+`FB_LEGACY_HOST`, and `CryptKeyTest` one with Firebird's example encryption plugins, named by `FB_CRYPT_HOST`; the tests say
+how those servers are set up. Only the Firebird 3 image has the example plugins; for 4 to 6 they were copied from it, with
+links to the newer `libtommath` and `libncurses` they need. The cancel tests need `ext-pcntl`
 (the test image has it); they stop a running statement from a `SIGALRM` handler, with and without compression.
 
 Earlier on 21 December 2026, after protocol 20 was added: the 73 tests pass with PHP 8.6.1 against Firebird 3.0.14, 4.0.7,
