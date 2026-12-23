@@ -9,7 +9,7 @@ It has three faces:
 | API | Use it like | Class or functions |
 |---|---|---|
 | PDO style | `pdo_firebird` | `FirebirdPure\PDO`, a subclass of `\PDO` |
-| ibase style | `php-firebird` (the `interbase` extension) | `ibase_*()` and `fbird_*()` functions, defined only when the extension is not loaded |
+| ibase style | `php-firebird` (the `interbase` extension) | `ibase_*()` and `fbird_*()` functions, defined only when the extension is not loaded; the same functions as `firebird_*()`, always defined |
 | Low level | — | `FirebirdPure\Connection`, `FirebirdPure\Statement` |
 
 Status: version 0.4.1, new code. It passes its tests against Firebird 2.5, 3.0, 4.0, 5.0 and a
@@ -118,7 +118,32 @@ ibase_commit($db);
 ibase_close($db);
 ```
 
-If the `interbase` extension is loaded, nothing is defined and the extension's functions are used.
+If the `interbase` extension is loaded, the `ibase_*` and `fbird_*` names stay the extension's.
+
+### Next to php-firebird: `firebird_*`
+
+The same functions are also defined as `firebird_*()`, a prefix php-firebird does not use, with or without the
+extension. A program can use both: php-firebird under `ibase_*`, this library under `firebird_*`, for example to move
+code over one part at a time, or to compare the two.
+
+```php
+$old = ibase_connect('dbhost:/data/app.fdb', 'SYSDBA', 'masterkey', 'UTF8');      // php-firebird
+$new = firebird_connect('dbhost:/data/app.fdb', 'SYSDBA', 'masterkey', 'UTF8');   // firebird-pure
+$res = firebird_query($new, 'select id, name from customer where id > ?', 10);
+while ($row = firebird_fetch_assoc($res)) { /* ... */ }
+```
+
+- Each API keeps its own handles: a `firebird_*` link is an object that the extension's functions refuse, and the
+  other way round. Each has its own default link, its own transactions and its own `*_errmsg()` / `*_errcode()`.
+- Warnings and errors name the function called: `firebird_query(): ...`.
+- The `IBASE_*` constants are shared; where both define one, the values are the same (checked by a test).
+- The php.ini settings are the extension's `ibase.*` settings, read by both.
+- `src/Ibase/firebird_functions.php` is generated from `src/Ibase/functions.php` by
+  `python tools/make_firebird_functions.py`; a unit test fails if it is out of date.
+
+Tested: the ibase scenario and the extras scenario give the same results under `firebird_*` with php-firebird loaded
+as under `ibase_*` without it, and [tests/scenarios/side_by_side.php](tests/scenarios/side_by_side.php) writes and
+reads one database through both APIs in one process.
 
 The same scenario of about 100 checks ([tests/scenarios/ibase.php](tests/scenarios/ibase.php)) is run
 with php-firebird 6.1.1 and with these functions, and the results must be equal, except for the two

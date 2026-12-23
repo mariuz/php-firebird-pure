@@ -15,12 +15,16 @@ use PHPUnit\Framework\TestCase;
 final class IbaseTest extends TestCase
 {
     /** @return array<string,mixed> */
-    private function scenario(bool $withExtension, string $file = 'ibase.php'): array
+    private function scenario(bool $withExtension, string $file = 'ibase.php', bool $firebirdNames = false): array
     {
         $db = Server::createDatabase('ibase');
+        $script = \dirname(__DIR__) . '/scenarios/' . $file;
         try {
             $php = escapeshellarg(PHP_BINARY);
-            if (!$withExtension && \extension_loaded('interbase')) {
+            if ($firebirdNames) {
+                // this library under the firebird_* names, with the extension loaded if it is
+                $script = $this->withFirebirdNames($script);
+            } elseif (!$withExtension && \extension_loaded('interbase')) {
                 // no php.ini, so the extension is not loaded; add back what the driver uses
                 $php .= ' -n';
                 foreach (['gmp', 'bcmath', 'openssl'] as $ext) {
@@ -29,7 +33,7 @@ final class IbaseTest extends TestCase
                     }
                 }
             }
-            $cmd = $php . ' ' . escapeshellarg(\dirname(__DIR__) . '/scenarios/' . $file) . ' ' . escapeshellarg(Server::name($db)) . ' '
+            $cmd = $php . ' ' . escapeshellarg($script) . ' ' . escapeshellarg(Server::name($db)) . ' '
                 . escapeshellarg(Server::user()) . ' ' . escapeshellarg(Server::password()) . ' ' . Server::major() . ' 2>&1';
             $text = (string) shell_exec($cmd);
             $out = json_decode($text, true);
@@ -46,7 +50,83 @@ final class IbaseTest extends TestCase
             return $out;
         } finally {
             Server::dropDatabase($db);
+            if ($firebirdNames) {
+                @unlink($script);
+            }
         }
+    }
+
+    /** A copy of a scenario that calls firebird_* instead of ibase_* and fbird_*, and loads this library even next to the extension */
+    private function withFirebirdNames(string $script): string
+    {
+        // the copy lives elsewhere, so __DIR__ becomes the folder of the scenario
+        $code = strtr((string) file_get_contents($script), [
+            "if (!function_exists('ibase_connect')) {" => 'if (true) {',
+            "if (!\\extension_loaded('interbase')) {" => 'if (true) {',
+            '__DIR__' => var_export(\dirname($script), true),
+            "function_exists('fbird_connect')" => "function_exists('firebird_connect')",
+        ]);
+        // the scenario takes the paths of this library where it checks for the extension
+        $code = (string) preg_replace('/\\\\?extension_loaded\\(\'interbase\'\\)/', 'false', $code);
+        $code = (string) preg_replace('/\\b(?:ibase|fbird)_(\\w+)\\s*\\(/', 'firebird_$1(', $code);
+        $copy = sys_get_temp_dir() . '/fbnames_' . bin2hex(random_bytes(6)) . '.php';
+        file_put_contents($copy, $code);
+        return $copy;
+    }
+
+    /**
+     * The firebird_* functions are this library's ibase_* functions under names php-firebird does not use: defined
+     * next to the extension, and giving the same results as ibase_* without it, with messages that name firebird_*.
+     */
+    public function testFirebirdNames(): void
+    {
+        if (\extension_loaded('interbase') && !\function_exists('shell_exec')) {
+            self::markTestSkipped('Needs shell_exec to run without the interbase extension');
+        }
+        foreach (['ibase.php', 'ibase_extras.php'] as $file) {
+            $ibase = $this->scenario(false, $file);
+            $firebird = $this->scenario(false, $file, true);
+            if ($file === 'ibase_extras.php') {
+                self::assertSame('firebird_trans(): Invalid timeout parameter', $firebird['timeout warnings'][0]);
+            }
+            $warnings = (string) json_encode($firebird, JSON_UNESCAPED_UNICODE);
+            self::assertStringNotContainsString('ibase_', $warnings, "$file: a message names ibase_*");
+            $firebird = json_decode(str_replace(['firebird_', '"firebird:'], ['ibase_', '"ibase:'], $warnings), true);
+            // timings
+            unset($ibase['lock timeout'][2], $firebird['lock timeout'][2]);
+            self::assertSame($ibase, $firebird, $file);
+        }
+    }
+
+    public function testSideBySide(): void
+    {
+        if (!\extension_loaded('interbase')) {
+            self::markTestSkipped('The interbase extension (php-firebird) is not loaded');
+        }
+        $db = Server::createDatabase('ibsbs');
+        try {
+            $text = (string) shell_exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(\dirname(__DIR__) . '/scenarios/side_by_side.php') . ' '
+                . escapeshellarg(Server::name($db)) . ' ' . escapeshellarg(Server::user()) . ' ' . escapeshellarg(Server::password()) . ' 2>&1');
+            $out = json_decode($text, true);
+            self::assertIsArray($out, "The scenario did not finish:\n" . substr($text, 0, 3000));
+        } finally {
+            Server::dropDatabase($db);
+        }
+        $rows = [[1, 'from the extension'], [2, 'from firebird-pure']];
+        self::assertSame([
+            'ibase_connect is the extension' => true,
+            'firebird_connect is this library' => true,
+            'constants' => [true, []],
+            'handles' => ['resource (Firebird/InterBase link)', 'FirebirdPure\\Ibase\\Link'],
+            'read by the extension' => $rows,
+            'read by firebird-pure' => $rows,
+            'pure error' => [false, -204, false],
+            'pure handle to ibase_query' => 'TypeError',
+            'extension handle to firebird_query' => 'firebird: the first arguments must be a link, a transaction or the query',
+            'close' => [true, true],
+        ], array_diff_key($out, ['warnings' => 1]));
+        self::assertCount(1, $out['warnings']);
+        self::assertStringStartsWith('firebird_query(): Dynamic SQL Error', $out['warnings'][0]);
     }
 
     public function testScenario(): void

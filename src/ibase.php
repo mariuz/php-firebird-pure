@@ -1,16 +1,12 @@
 <?php
 
 /**
- * The ibase_* functions of php-firebird (the "interbase" extension), on top of the pure PHP driver.
- * They are defined only when the extension is not loaded. Handles are objects, not resources.
- * See README.md for what is implemented.
+ * The ibase_* functions of php-firebird (the "interbase" extension), on top of the pure PHP driver, and the same
+ * functions as firebird_*.
+ * The ibase_* and fbird_* names are defined only when the extension is not loaded. The firebird_* names, which the
+ * extension does not use, are always defined, so this library can be used next to the extension. Handles are objects,
+ * not resources, and belong to the functions that made them. See README.md for what is implemented.
  */
-
-use FirebirdPure\Ibase\Runtime as R;
-
-if (function_exists('ibase_connect')) {
-    return;
-}
 
 foreach ([
     'IBASE_DEFAULT' => 0, 'IBASE_CREATE' => 0, 'IBASE_TEXT' => 1, 'IBASE_FETCH_BLOBS' => 1, 'IBASE_FETCH_ARRAYS' => 2,
@@ -40,4 +36,9 @@ foreach ([
 }
 unset($name, $value);
 
-require __DIR__ . '/Ibase/functions.php';
+if (!function_exists('firebird_connect')) {
+    require __DIR__ . '/Ibase/firebird_functions.php';
+}
+if (!function_exists('ibase_connect')) {
+    require __DIR__ . '/Ibase/functions.php';
+}

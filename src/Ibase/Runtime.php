@@ -45,6 +45,8 @@ final class Runtime
     private static array $handlers = [];
     private static bool $dispatching = false;
     private static bool $iniRead = false;
+    /** The prefix of the function being called, ibase or firebird, for the messages */
+    private static string $api = 'ibase';
 
     // ------------------------------------------------------------------ errors
 
@@ -94,6 +96,25 @@ final class Runtime
         return self::$defaultPassword ?? (($ini ? self::ini('ibase.default_password') ?? '' : '') ?: (getenv('ISC_PASSWORD') ?: ''));
     }
 
+    /** Called by the firebird_* functions around their work, so that messages name them; returns the prefix to restore. */
+    public static function enter(string $api): string
+    {
+        $previous = self::$api;
+        self::$api = $api;
+        return $previous;
+    }
+
+    public static function leave(string $previous): void
+    {
+        self::$api = $previous;
+    }
+
+    /** A message that names an ibase_* function, with the name of the function actually called */
+    private static function named(string $message): string
+    {
+        return self::$api === 'ibase' ? $message : (string) preg_replace('/^ibase(?=[_:])/', self::$api, $message);
+    }
+
     /** @return false */
     private static function fail(string $fn, \Throwable $e): bool
     {
@@ -104,7 +125,7 @@ final class Runtime
             self::$errmsg = $e->getMessage();
             self::$errcode = -999;
         }
-        trigger_error($fn . '(): ' . self::$errmsg, E_USER_WARNING);
+        trigger_error(self::named($fn . '(): ' . self::$errmsg), E_USER_WARNING);
         return false;
     }
 
@@ -249,7 +270,7 @@ final class Runtime
                     if (\is_int($args[$i + 1] ?? null)) {
                         $timeout = $args[++$i];
                     } else {
-                        trigger_error('ibase_trans(): IBASE_LOCK_TIMEOUT expects next argument to be timeout value', E_USER_WARNING);
+                        trigger_error(self::named('ibase_trans(): IBASE_LOCK_TIMEOUT expects next argument to be timeout value'), E_USER_WARNING);
                     }
                 }
             }
@@ -309,7 +330,7 @@ final class Runtime
             $tpb .= \chr(Connection::TPB_WAIT);
             if ($flags & IBASE_LOCK_TIMEOUT) {
                 if ($timeout <= 0 || $timeout > 0x7FFF) {
-                    trigger_error('ibase_trans(): Invalid timeout parameter', E_USER_WARNING);
+                    trigger_error(self::named('ibase_trans(): Invalid timeout parameter'), E_USER_WARNING);
                 } else {
                     $tpb .= \chr(Connection::TPB_LOCK_TIMEOUT) . "\x02" . pack('v', $timeout);
                 }
@@ -398,11 +419,11 @@ final class Runtime
             } elseif ($a instanceof Link) {
                 $link ??= $a;
             } elseif ($a !== null) {
-                throw new \TypeError('ibase: the first arguments must be a link, a transaction or the query');
+                throw new \TypeError(self::named('ibase: the first arguments must be a link, a transaction or the query'));
             }
         }
         if (!$args) {
-            throw new \ArgumentCountError('ibase: no query given');
+            throw new \ArgumentCountError(self::named('ibase: no query given'));
         }
         $sql = array_shift($args);
         if ($ctx !== null && $link !== null && ($ctx->members || $ctx->link !== $link)) {
@@ -450,7 +471,7 @@ final class Runtime
     {
         self::reset();
         if (!$query instanceof Query || $query->st === null) {
-            throw new \TypeError('ibase_execute(): supplied resource is not a valid Firebird/InterBase query resource');
+            throw new \TypeError(self::named('ibase_execute(): supplied resource is not a valid Firebird/InterBase query resource'));
         }
         $tr = $query->trans;
         if ($tr->handle === 0) {
@@ -496,7 +517,7 @@ final class Runtime
             if ($owned) {
                 $st->free();
             }
-            trigger_error("$fn(): Statement expects $n arguments, " . \count($bind) . ' given', E_USER_WARNING);
+            trigger_error(self::named("$fn(): Statement expects $n arguments, " . \count($bind) . ' given'), E_USER_WARNING);
             return false;
         }
         $values = [];
@@ -536,7 +557,7 @@ final class Runtime
     {
         self::reset();
         if (!$query instanceof Query) {
-            throw new \TypeError('ibase_free_query(): supplied resource is not a valid Firebird/InterBase query resource');
+            throw new \TypeError(self::named('ibase_free_query(): supplied resource is not a valid Firebird/InterBase query resource'));
         }
         if ($query->st !== null) {
             $query->st->free();
@@ -805,7 +826,7 @@ final class Runtime
     {
         self::reset();
         if (!$query instanceof Query || $query->st === null) {
-            throw new \TypeError('ibase_num_params(): supplied resource is not a valid Firebird/InterBase query resource');
+            throw new \TypeError(self::named('ibase_num_params(): supplied resource is not a valid Firebird/InterBase query resource'));
         }
         return \count($query->st->params);
     }
@@ -1028,7 +1049,7 @@ final class Runtime
             return self::fail('ibase_blob_import', $e);
         }
         if (!\is_resource($file)) {
-            throw new \TypeError('ibase_blob_import(): the file handle must be a stream');
+            throw new \TypeError(self::named('ibase_blob_import(): the file handle must be a stream'));
         }
         try {
             $conn = $tr->link->conn;
@@ -1060,7 +1081,7 @@ final class Runtime
         if ($callback) {
             $fn = array_shift($args);
             if (!\is_callable($fn)) {
-                throw new \TypeError('ibase_set_event_handler(): Argument #' . ($link ? 2 : 1) . ' must be a valid callback');
+                throw new \TypeError(self::named('ibase_set_event_handler(): Argument #' . ($link ? 2 : 1) . ' must be a valid callback'));
             }
         }
         if ($args === []) {
@@ -1114,7 +1135,7 @@ final class Runtime
     public static function freeEventHandler(mixed $h): bool
     {
         if (!$h instanceof EventHandler) {
-            throw new \TypeError('ibase_free_event_handler(): supplied argument is not a valid Firebird/InterBase event resource');
+            throw new \TypeError(self::named('ibase_free_event_handler(): supplied argument is not a valid Firebird/InterBase event resource'));
         }
         unset(self::$handlers[spl_object_id($h)]);
         try {
@@ -1267,7 +1288,7 @@ final class Runtime
         self::service($fn, $service);
         self::$errmsg = "Unrecognised option ($action)";
         self::$errcode = -999;
-        trigger_error($fn . '(): ' . self::$errmsg, E_USER_WARNING);
+        trigger_error(self::named($fn . '(): ' . self::$errmsg), E_USER_WARNING);
         return false;
     }
 

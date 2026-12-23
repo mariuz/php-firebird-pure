@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **`firebird_*` functions**: the ibase functions under a third name, which php-firebird does not use, so they are
+  defined even when the extension is loaded. A program can use php-firebird as `ibase_*` and this library as
+  `firebird_*` at the same time. Warnings and errors name `firebird_*`. Tested: the ibase scenarios give the same results
+  under both names, and a new scenario uses both drivers on one database in one process.
 - **php.ini settings** of php-firebird: `ibase.default_db`, `default_user`, `default_password`, `default_charset`,
   `dateformat`, `timeformat`, `timestampformat` and `max_links` are read, and give the same results as php-firebird in a new
   comparison. The date formats now also parse string parameters, as in php-firebird: `'23/12/2026'` for a `DATE` with
