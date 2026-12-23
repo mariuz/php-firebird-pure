@@ -87,7 +87,11 @@ value for value and type for type. That covers:
   read-only, one object per statement that each fetch refills) but is not an instance of it: PHP's class is final.
 - A class given in `ATTR_STATEMENT_CLASS` has to extend `FirebirdPure\PDOStatement`, not `\PDOStatement`. As in PDO, its
   constructor must not be public.
-- Not implemented: persistent connections (`ATTR_PERSISTENT` is ignored). `getApiVersion()` returns 40, since there is no
+- `ATTR_PERSISTENT` keeps the connection open in `FirebirdPure\Pool` for the next PDO with the same DSN, user, password
+  and options, as in PDO: a transaction the object left open is rolled back, and a string that is not a number names a
+  separate set. Unlike PDO, two persistent objects open at once share the connection but not the transaction:
+  `inTransaction()` of one does not see `beginTransaction()` of the other. See [Persistent connections](#persistent-connections).
+- `getApiVersion()` returns 40, since there is no
   client library. `lastInsertId()` fails with `IM001`, as it does in `pdo_firebird`.
 - With `ATTR_AUTOCOMMIT` switched off, this class starts a transaction when the first statement needs one.
   `pdo_firebird` has none until `beginTransaction()` is called.
@@ -151,7 +155,7 @@ differences listed below. Implemented and compared:
 
 | Functions (each also as `fbird_*`) | |
 |---|---|
-| `ibase_connect`, `ibase_pconnect`, `ibase_close`, `ibase_drop_db` | The same arguments give the same link. `ibase_pconnect` is `ibase_connect`: there are no persistent links. The `buffers`, `dialect` (always 3) and `sync` arguments are ignored. |
+| `ibase_connect`, `ibase_pconnect`, `ibase_close`, `ibase_drop_db` | The same arguments give the same link. `ibase_pconnect` keeps the connection open in `FirebirdPure\Pool`: `ibase_close` commits its default transaction, rolls back the others and leaves it open for the next `ibase_pconnect` or `ibase_connect`, as php-firebird does. See [Persistent connections](#persistent-connections). The `buffers`, `dialect` (always 3) and `sync` arguments are ignored. |
 | `ibase_query`, `ibase_prepare`, `ibase_execute`, `ibase_free_query`, `ibase_free_result` | Return values as in the extension: `true` for DDL, the number of rows for DML that changed rows, a result for statements that return rows, `false` and a warning on error. |
 | `ibase_fetch_row`, `ibase_fetch_assoc`, `ibase_fetch_object` | Flags `IBASE_TEXT` / `IBASE_FETCH_BLOBS`, `IBASE_UNIXTIME` and (not compared) `IBASE_FETCH_ARRAYS`. |
 | `ibase_num_fields`, `ibase_num_params`, `ibase_field_info`, `ibase_param_info`, `ibase_affected_rows` | |
@@ -204,7 +208,7 @@ differences listed below. Implemented and compared:
   `FirebirdPure\Ibase\Runtime::$dateFormat`, `$timeFormat`, `$timestampFormat`, `$timeTzFormat` and `$timestampTzFormat`.
   "The system's time zone" is what the C library's `mktime()` would use: `TZ`, else `/etc/localtime` or `/etc/timezone`;
   on Windows, where none of these is read, PHP's default zone is taken instead. Not read: `allow_persistent`,
-  `max_persistent` and `reuse_connections`, as there are no persistent connections.
+  `max_persistent` and `reuse_connections`: `ibase_pconnect()` always keeps its connection, with no limit.
 - `ibase_get_client_version()` and its two companions return the version of this library, since there is no client library.
 
 ## Low-level API
@@ -473,11 +477,30 @@ information in pieces of at most 32,767 bytes.
   `CHAR`, `VARCHAR`, `DATE`, `TIME`, `TIMESTAMP`, `BOOLEAN`, `BLOB`, `TIME`/`TIMESTAMP WITH TIME ZONE`.
   `DECFLOAT` is read and written as text (the server is asked to convert it).
 
+## Persistent connections
+
+PDO with `ATTR_PERSISTENT` and `ibase_pconnect()` take their connection from `FirebirdPure\Pool`, which keeps it open
+for the rest of the PHP process. A kept connection is handed out again only if it still answers a ping; otherwise a new
+one is opened.
+
+The pool is ordinary PHP static data, which PHP clears after every web request under php-fpm and mod_php. There a
+persistent connection lasts one request, like any other. It outlives the request only where one process serves many:
+worker modes such as FrankenPHP, RoadRunner or Swoole, and long-running scripts. Those were not tested.
+
+- Before a connection is reused, what the last user left open is ended: a PDO rolls back its transaction when the object
+  is destroyed, and `ibase_close()` commits the default transaction and rolls back the others.
+- The connection's own settings carry over to the next user: statement and idle timeouts, and context variables, for
+  example.
+- `Pool::count()` tells how many are kept, `Pool::closeAll()` closes them all.
+
+Tested in one process, in `tests/scenarios/persistent.php`: the results equal those of `pdo_firebird` and php-firebird,
+except that two persistent PDO objects open at once each keep their own transaction here.
+
 ## What is not implemented
 
 - Firebird 2.1 and older (protocol below 12), Win_Sspi and other authentication plugins.
 - Embedded and local (non-TCP) connections.
-- Persistent connections and connection pooling.
+- A connection pool with a size limit, or one shared between PHP processes.
 - 32-bit PHP.
 
 ## What was not tested

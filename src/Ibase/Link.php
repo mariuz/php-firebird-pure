@@ -13,8 +13,11 @@ final class Link
     public ?Trans $default = null;
     /** @var array<int,Trans> transactions started with ibase_trans() */
     public array $trans = [];
+    /** Set by close(): a persistent connection stays open, but the link is gone */
+    public bool $closed = false;
 
-    public function __construct(public Connection $conn, public string $key)
+    /** @param bool $persistent whether the connection is kept in FirebirdPure\Pool when the link is closed */
+    public function __construct(public Connection $conn, public string $key, public bool $persistent = false)
     {
     }
 
@@ -36,12 +39,22 @@ final class Link
         }
     }
 
+    /** Whether the link can still be used. */
+    public function isOpen(): bool
+    {
+        return !$this->closed && $this->conn->isOpen();
+    }
+
+    /** End the transactions and close the connection; a persistent one is kept open for the next link. */
     public function close(): void
     {
+        $this->closed = true;
         try {
             $this->endAll();
         } finally {
-            $this->conn->close();
+            if (!$this->persistent) {
+                $this->conn->close();
+            }
         }
     }
 }

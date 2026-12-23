@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **Persistent connections**: PDO with `ATTR_PERSISTENT` and `ibase_pconnect()` keep their connection open in the new
+  `FirebirdPure\Pool` for the rest of the PHP process, and hand it to the next caller with the same database, user,
+  password and options if it still answers a ping. As in PDO, a transaction a persistent PDO left open is rolled back when
+  the object is destroyed, and a string `ATTR_PERSISTENT` names a separate set; as in php-firebird, `ibase_close()` on a
+  persistent link commits its default transaction, rolls back the others and keeps the connection, which a later
+  `ibase_connect()` takes too. Compared with `pdo_firebird` and php-firebird in one process: the same results, except that
+  two persistent PDO objects open at once share the connection but not the transaction. Under php-fpm and mod_php PHP
+  clears static data after each request, so connections persist only in worker modes and long-running scripts.
+- Fixed: requiring `src/autoload.php` at the top level of a script overwrote and then unset the script's `$name` and
+  `$value` variables.
+- Fixed: the `TypeError`s for a wrong or closed link, transaction, query or result handle now start with the function's
+  name, as php-firebird's do (`ibase_query(): supplied resource is not a valid ...`).
 - **The other `ibase.*` settings**: `default_trans_params`, `default_lock_timeout`, `timeformat_tz`,
   `timestampformat_tz`, `legacy_flags` and `warnings` are read, and give the same results as php-firebird in a comparison
   with four sets of settings. Only the persistent-link settings are not read.

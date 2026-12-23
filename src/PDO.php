@@ -29,6 +29,8 @@ class PDO extends \PDO
     private ?Connection $conn = null;
     /** Current transaction handle, 0 when none is active */
     private int $tr = 0;
+    /** Whether the connection comes from Pool (ATTR_PERSISTENT) */
+    private bool $persistent = false;
     private bool $manualTx = false;
     private bool $autoCommit = true;
     private int $errMode = \PDO::ERRMODE_EXCEPTION;
@@ -86,8 +88,17 @@ class PDO extends \PDO
             throw new \ValueError('Pdo\Firebird::TRANSACTION_ISOLATION_LEVEL must be a valid transaction isolation level '
                 . '(Pdo\Firebird::READ_COMMITTED, Pdo\Firebird::REPEATABLE_READ, or Pdo\Firebird::SERIALIZABLE)');
         }
+        $persistent = $options[\PDO::ATTR_PERSISTENT] ?? false;
         try {
-            $this->conn = new Connection($connOptions);
+            // as in PDO, a string that is not a number names a separate set of persistent connections;
+            // any other value is read as an integer
+            $id = \is_string($persistent) && $persistent !== '' && !is_numeric($persistent) ? $persistent : '';
+            if ($id !== '' || (\is_scalar($persistent) || \is_array($persistent) ? (int) $persistent : 0) !== 0) {
+                $this->conn = Pool::get('pdo', $connOptions + ['persistent id' => $id], static fn (): Connection => new Connection($connOptions));
+                $this->persistent = true;
+            } else {
+                $this->conn = new Connection($connOptions);
+            }
         } catch (FirebirdException $e) {
             // like PDO, the constructor always throws
             throw PDOException::fromFirebird($e);
@@ -95,6 +106,19 @@ class PDO extends \PDO
         foreach ($options as $attr => $value) {
             if (\is_int($attr) && $attr !== \PDO::ATTR_TIMEOUT && $attr !== \PDO::ATTR_PERSISTENT) {
                 $this->setAttribute($attr, $value);
+            }
+        }
+    }
+
+    /** A persistent connection stays open: what this object left open is rolled back, as PDO does. */
+    public function __destruct()
+    {
+        if ($this->persistent && $this->tr !== 0 && $this->conn !== null && $this->conn->isOpen()) {
+            $tr = $this->tr;
+            $this->tr = 0;
+            try {
+                $this->conn->rollback($tr);
+            } catch (\Throwable $e) {
             }
         }
     }
@@ -475,7 +499,7 @@ class PDO extends \PDO
             case \PDO::ATTR_AUTOCOMMIT:
                 return $this->autoCommit;
             case \PDO::ATTR_PERSISTENT:
-                return false;
+                return $this->persistent;
             case \PDO::ATTR_STATEMENT_CLASS:
                 return $this->statementClass === null ? [PDOStatement::class]
                     : ($this->statementClass[1] === null ? [$this->statementClass[0]] : $this->statementClass);

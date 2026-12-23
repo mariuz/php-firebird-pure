@@ -10,6 +10,7 @@ use FirebirdPure\Connection;
 use FirebirdPure\DistributedTransaction;
 use FirebirdPure\Dsn;
 use FirebirdPure\FirebirdException;
+use FirebirdPure\Pool;
 use FirebirdPure\Service;
 use FirebirdPure\Statement;
 
@@ -223,27 +224,33 @@ final class Runtime
         }
         $key = implode("\0", [$database, $username, $password, strtoupper($charset), (string) $role]);
         $link = self::$links[$key] ?? null;
-        if ($link !== null && $link->conn->isOpen()) {
+        if ($link !== null && $link->isOpen()) {
             return self::$default = $link;
         }
         $max = (int) (self::ini('ibase.max_links') ?? -1);
         if ($max !== -1) {
-            $open = \count(array_filter(self::$links, static fn (Link $l): bool => $l->conn->isOpen()));
+            $open = \count(array_filter(self::$links, static fn (Link $l): bool => $l->isOpen()));
             if ($open >= $max) {
                 return self::fail($fn, new \RuntimeException("Too many open links ($open)"));
             }
         }
+        $options = Dsn::parseDatabase($database) + [
+            'user' => $username,
+            'password' => $password,
+            'charset' => $charset,
+            'role' => (string) $role,
+        ] + self::$connectionOptions;
         try {
-            $conn = new Connection(Dsn::parseDatabase($database) + [
-                'user' => $username,
-                'password' => $password,
-                'charset' => $charset,
-                'role' => (string) $role,
-            ] + self::$connectionOptions);
+            // as in php-firebird, ibase_connect() too takes a persistent connection that ibase_close() left open
+            $conn = Pool::find('ibase', $options);
+            $persistent = $conn !== null || $fn === 'ibase_pconnect';
+            $conn ??= $persistent
+                ? Pool::get('ibase', $options, static fn (): Connection => new Connection($options))
+                : new Connection($options);
         } catch (\Throwable $e) {
             return self::fail($fn, $e);
         }
-        $link = new Link($conn, $key);
+        $link = new Link($conn, $key, $persistent);
         self::$links[$key] = $link;
         return self::$default = $link;
     }
@@ -253,14 +260,14 @@ final class Runtime
         if ($link === null) {
             $link = self::$default;
             if ($link === null) {
-                throw new \TypeError('A link to the server could not be established');
+                throw new \TypeError(self::caller() . '(): A link to the server could not be established');
             }
         }
         if (!$link instanceof Link) {
-            throw new \TypeError('supplied argument is not a valid Firebird/InterBase link');
+            throw new \TypeError(self::caller() . '(): supplied argument is not a valid Firebird/InterBase link');
         }
-        if (!$link->conn->isOpen()) {
-            throw new \TypeError('supplied resource is not a valid Firebird/InterBase link resource');
+        if (!$link->isOpen()) {
+            throw new \TypeError(self::caller() . '(): supplied resource is not a valid Firebird/InterBase link resource');
         }
         return $link;
     }
@@ -270,7 +277,7 @@ final class Runtime
     {
         if ($linkOrTrans instanceof Trans) {
             if ($linkOrTrans->handle === 0) {
-                throw new \TypeError('supplied resource is not a valid Firebird/InterBase transaction resource');
+                throw new \TypeError(self::caller() . '(): supplied resource is not a valid Firebird/InterBase transaction resource');
             }
             if (\count($linkOrTrans->members) > 1) {
                 throw new FirebirdException('Link id is ambiguous: transaction spans multiple connections.');
@@ -307,6 +314,7 @@ final class Runtime
         $link = self::link($link);
         try {
             $link->endAll();
+            Pool::forget($link->conn);
             $link->conn->dropDatabase();
         } catch (\Throwable $e) {
             return self::fail('ibase_drop_db', $e);
@@ -410,7 +418,7 @@ final class Runtime
         if ($linkOrTrans instanceof Trans) {
             $tr = $linkOrTrans;
             if ($tr->handle === 0) {
-                throw new \TypeError('supplied resource is not a valid Firebird/InterBase transaction resource');
+                throw new \TypeError(self::caller() . '(): supplied resource is not a valid Firebird/InterBase transaction resource');
             }
         } else {
             $link = self::link($linkOrTrans);
@@ -495,7 +503,7 @@ final class Runtime
             $part = $ctx->members[spl_object_id($link)]
                 ?? throw new FirebirdException('The link takes no part in this transaction', [335544332], -901);
             if ($part->handle === 0) {
-                throw new \TypeError('supplied resource is not a valid Firebird/InterBase transaction resource');
+                throw new \TypeError(self::caller() . '(): supplied resource is not a valid Firebird/InterBase transaction resource');
             }
             return [$part, $sql, $args];
         }
@@ -655,7 +663,7 @@ final class Runtime
     private static function result(mixed $result): Result
     {
         if (!$result instanceof Result) {
-            throw new \TypeError('supplied resource is not a valid Firebird/InterBase result resource');
+            throw new \TypeError(self::caller() . '(): supplied resource is not a valid Firebird/InterBase result resource');
         }
         return $result;
     }
@@ -781,7 +789,7 @@ final class Runtime
         if ($q instanceof Result || $q instanceof Query) {
             return $q->st;
         }
-        throw new \TypeError('supplied resource is not a valid Firebird/InterBase query resource');
+        throw new \TypeError(self::caller() . '(): supplied resource is not a valid Firebird/InterBase query resource');
     }
 
     public static function affectedRows(mixed $linkOrTrans = null): int|false
@@ -952,7 +960,7 @@ final class Runtime
         self::reset();
         $st = $handle instanceof Query || $handle instanceof Result ? $handle->st : null;
         if ($st === null) {
-            throw new \TypeError('supplied resource is not a valid Firebird/InterBase ' . ($params ? 'query' : 'result') . ' resource');
+            throw new \TypeError(self::caller() . '(): supplied resource is not a valid Firebird/InterBase ' . ($params ? 'query' : 'result') . ' resource');
         }
         $c = ($params ? $st->params : $st->columns)[$index] ?? null;
         if ($c === null) {
@@ -1008,12 +1016,12 @@ final class Runtime
     private static function blobId(mixed $id): BlobId
     {
         if (!\is_string($id)) {
-            throw new \TypeError('String is not a BLOB ID');
+            throw new \TypeError(self::caller() . '(): String is not a BLOB ID');
         }
         try {
             return BlobId::fromString($id);
         } catch (\InvalidArgumentException $e) {
-            throw new \TypeError('String is not a BLOB ID');
+            throw new \TypeError(self::caller() . '(): String is not a BLOB ID');
         }
     }
 
