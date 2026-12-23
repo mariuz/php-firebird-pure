@@ -437,7 +437,8 @@ information in pieces of at most 32,767 bytes.
   `EUCJ_0208`, `CP943C`, `KSC_5601`, `BIG_5`, `GB_2312`, `GBK` and `GB18030`, and the single-byte `WIN1250` to `WIN1258`,
   `ISO8859_1`, `ISO8859_2`, `ISO8859_7`, `KOI8R`, `DOS850`, `DOS866` and `TIS620`. For the sets other than UTF8 the tests
   cover text in `VARCHAR`, `CHAR` and text BLOB columns, compared with `pdo_firebird`, not every statement or API. Batches and
-  arrays were tested with UTF8 only.
+  `ARRAY` columns are tested in the same sets plus `WIN1250` to `WIN1252`, `ISO8859_1` and `NONE`, by a round trip only
+  (`tests/Server/CharsetsTest.php`): no other driver writes arrays, and `pdo_firebird` has no batches.
 - IPv6 other than over the loopback address `::1` (see [Tests](#tests)). Slow or unreliable networks; in particular, what compression gains there was not measured. Connections kept open for hours. Many connections at once.
 - Two-phase commits over servers on different machines, and gfix `-two_phase` recovery run where it can reach the client's
   host: the tests have both databases on one server, and the client in another container.
@@ -474,6 +475,10 @@ need servers of their own and are skipped without them: `LegacyAuthTest` one wit
 how those servers are set up. Only the Firebird 3 image has the example plugins; for 4 to 6 they were copied from it, with
 links to the newer `libtommath` and `libncurses` they need. The cancel tests need `ext-pcntl`
 (the test image has it); they stop a running statement from a `SIGALRM` handler, with and without compression.
+
+On 23 December 2026, after `tests/Server/CharsetsTest.php` was added (batches and arrays in 26 connection character
+sets), its 52 tests passed with PHP 8.6.1 against Firebird 2.5.9, 3.0.14, 4.0.7, 5.0.4 and 6.0.0.2610 (the batch half is
+skipped before Firebird 4), and the 229 tests of the whole suite passed against Firebird 5.0.4.
 
 Over IPv6: Docker switches IPv6 off inside containers, so start the server with it switched on and run PHP in the
 server's network namespace, with the host `::1`. On 22 December 2026 the 173 tests passed this way against Firebird 5.0.4,

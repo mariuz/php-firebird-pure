@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Tested: batches and `ARRAY` columns in 26 connection character sets (the multi-byte sets, `WIN1250` to `WIN1258`,
+  `ISO8859_*`, `KOI8R`, `DOS850`, `DOS866`, `TIS620`, `NONE`), against Firebird 2.5 to 6. Text written through a batch or as
+  array elements comes back through UTF8 as it was stored; `CHAR` elements are padded as `CHAR` columns are. No fix was
+  needed.
 - Tested over IPv6 (the loopback address `::1`) against Firebird 5.0.4: all tests pass, events included. The tests and the
   comparison scenarios now put an IPv6 host in brackets when they build a database name.
 - The README says how to install with Composer (`composer require mariuz/firebird-pure`): the package is on Packagist.
