@@ -2,7 +2,8 @@
 
 Not filed yet. To file it: open <https://github.com/FirebirdSQL/firebird/issues/new>, paste the title below, and paste
 everything under "Issue text" as the body. Attach or paste [repro.sh](repro.sh). Check first that nobody has reported
-it already (search the issues for `p_sqlst_flags` and `AUTOTERM`), and rerun repro.sh against the newest snapshot.
+it already (search the issues for `p_sqlst_flags` and `AUTOTERM`), and rerun repro.sh against the newest snapshot. Last checked on 23 December 2026 against 6.0.0.2611: still there,
+and no such issue (the closed #8325 and #8409 are about AUTOTERM in isql).
 
 ---
 
@@ -20,7 +21,7 @@ disconnected.
 
 ### Versions
 
-- Server: Firebird 6.0.0.2610 snapshot (`LI-T6.0.0.2610 Firebird 6.0 ab8ca77`), Docker image
+- Server: Firebird 6.0.0.2611 snapshot (`LI-T6.0.0.2611 Firebird 6.0 54f9499`), and before it 6.0.0.2610, Docker image
   `firebirdsql/firebird:6-snapshot`, Linux x64, default configuration.
 - Clients: isql 5.0.4 (image `firebirdsql/firebird:5`, protocol 19) and isql 6 from the server image (protocol 20).
 - Also seen with a third-party driver that implements the wire protocol, with protocol 19 and 15.

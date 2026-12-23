@@ -349,8 +349,10 @@ $st->execute($tr, [1, [5, 0, 3, 1, 1, 0, 0, 2, 4, 4, 6, 9], [['1.50', 2, 3], [4,
 - Each array takes a round trip, and the first one of a prepared statement another to look up its type in the system tables. With
   `$st->fetchArrays = false` you get `BlobId` objects, which `$st->readArray($column, $id)` reads.
 - Arrays work through views and derived tables. Firebird itself refuses them in `UNION` and `COALESCE`. Batches refuse arrays.
-- **Firebird 6 snapshot 6.0.0.2610 cannot read arrays with more than 360 bytes of data** (90 integers; a little less with
-  several dimensions): it stores them, and then answers "null or invalid array" to every client, the C library included.
+- **The snapshots of Firebird 6 (6.0.0.2611) and 5.0.5 (5.0.5.2064) cannot read arrays with more than 360 bytes of
+  data** (90 integers; a little less with several dimensions): they store them, and then answer "null or invalid array"
+  to every client, the C library included. It is a server regression from November 2026, also on Firebird's 4.0 branch;
+  the released 5.0.4 and older are fine. See [upstream/large-arrays](upstream/large-arrays/ISSUE.md).
 
 **Batches** (Firebird 4 and later). One statement for many rows, sent together and run in one go:
 

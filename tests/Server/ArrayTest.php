@@ -140,10 +140,6 @@ final class ArrayTest extends TestCase
 
     public function testLargeArray(): void
     {
-        if (Server::major() >= 6) {
-            // "null or invalid array" for every client, also for fbclient: see TODO.md
-            self::markTestSkipped('The Firebird 6 snapshot cannot read arrays with more than 360 bytes of data');
-        }
         $v = [];
         for ($i = 0; $i < 100; $i++) {
             for ($j = 0; $j < 200; $j++) {
@@ -151,7 +147,16 @@ final class ArrayTest extends TestCase
             }
         }
         $this->run_('insert into big values (?)', [$v]);
-        $read = $this->run_('select v from big')[0][0];
+        try {
+            $read = $this->run_('select v from big')[0][0];
+        } catch (FirebirdException $e) {
+            // The snapshots 6.0.0.2611 and 5.0.5.2064 answer this to every client, fbclient included:
+            // see upstream/large-arrays/ISSUE.md
+            if (str_contains($e->getMessage(), 'null or invalid array')) {
+                self::markTestSkipped('This server cannot read arrays with more than 360 bytes of data (a server bug)');
+            }
+            throw $e;
+        }
         self::assertSame($v, array_map('array_values', array_values($read)));
     }
 
