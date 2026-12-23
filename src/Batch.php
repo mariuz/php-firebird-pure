@@ -313,9 +313,7 @@ final class Batch
             return var_export($v, true);    // all digits, whatever the "precision" setting
         }
         if ($v instanceof \DateTimeInterface) {
-            $v = $type === Column::SQL_DATE ? $v->format('Y-m-d')
-                : ($type === Column::SQL_TIME ? $v->format('H:i:s.u') : $v->format('Y-m-d H:i:s.u'));
-            return preg_replace('/(\.\d{4})\d\d$/', '$1', $v);
+            return Statement::dateText($v, $type);
         }
         return (string) $v;
     }

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **The other `ibase.*` settings**: `default_trans_params`, `default_lock_timeout`, `timeformat_tz`,
+  `timestampformat_tz`, `legacy_flags` and `warnings` are read, and give the same results as php-firebird in a comparison
+  with four sets of settings. Only the persistent-link settings are not read.
+- Fixed, found by that comparison: with `IBASE_UNIXTIME`, a zone-less value was read in PHP's time zone and a `TIME` on
+  1970-01-01. php-firebird reads it in the system's time zone and a `TIME` on 1899-12-31 (`legacy_flags`, the default), or in
+  UTC, with `TIME` left as a string. A `TIMESTAMP WITH TIME ZONE` was returned as text instead of a timestamp.
+- Fixed: a `DateTime` bound to a `TIME WITH TIME ZONE` or `TIMESTAMP WITH TIME ZONE` parameter lost its zone, and the
+  server took the session's. It now keeps it: a region by its name, an offset or an abbreviation as the offset. This
+  holds for statements and batches; php-firebird does the same.
 - **`firebird_*` functions**: the ibase functions under a third name, which php-firebird does not use, so they are
   defined even when the extension is loaded. A program can use php-firebird as `ibase_*` and this library as
   `firebird_*` at the same time. Warnings and errors name `firebird_*`. Tested: the ibase scenarios give the same results

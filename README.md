@@ -184,14 +184,27 @@ differences listed below. Implemented and compared:
   `ibase_trans(IBASE_WAIT | IBASE_LOCK_TIMEOUT, 5, $link)`. The flags of `ibase_trans()` make the same parameter buffer as
   there: a flag left out leaves that setting to the server.
 - All functions of php-firebird 6.1.1 exist.
-- These `ibase.*` php.ini settings work as in php-firebird, compared with it: `default_db`, `default_user`,
-  `default_password` and `default_charset` (for `ibase_connect()` without them, or with an empty string), `dateformat`,
-  `timeformat` and `timestampformat` (PHP `date()` patterns, for columns read and for string parameters written; a string
-  that does not match goes to Firebird as text), and `max_links`. PHP hides the settings of an extension it has not loaded
-  from `ini_get()`, so they are read with `get_cfg_var()`: set them in php.ini or with `-d`, not with `ini_set()`. The
-  formats can also be changed at run time in `FirebirdPure\Ibase\Runtime::$dateFormat`, `$timeFormat` and
-  `$timestampFormat`. Not read: `allow_persistent`, `max_persistent`, `reuse_connections` (there are no persistent
-  connections), the `*_tz` formats, `default_trans_params`, `default_lock_timeout`, `legacy_flags` and `warnings`.
+- The `ibase.*` php.ini settings work as in php-firebird, compared with it (`tests/scenarios/ibase_ini.php` and
+  `ibase_ini_more.php`):
+  - `default_db`, `default_user`, `default_password`, `default_charset`: for `ibase_connect()` without them, or with an
+    empty string.
+  - `dateformat`, `timeformat`, `timestampformat`, `timeformat_tz`, `timestampformat_tz`: PHP `date()` patterns, for
+    columns read and for string parameters written. A string that does not match goes to Firebird as text. Zone-less
+    strings are read in UTC, zoned ones in PHP's default zone unless they name one.
+  - `default_trans_params`, `default_lock_timeout`: the flags of the default transaction, as for `ibase_trans()`.
+  - `legacy_flags` (default `-1`, all on): with flag 1, `IBASE_UNIXTIME` reads zone-less values in the system's time zone
+    and a `TIME` as 1899-12-31; without it, in UTC, and a `TIME` stays a string. With flag 2, `ibase_query()` and
+    `ibase_execute()` return the number of changed rows; without it, a handle for every statement,
+    `ibase_affected_rows()` returns `false` and `ibase_query_affected_rows()` reads the count.
+  - `warnings`: flag 1 gives the notice "Implicitly closing an open cursor".
+  - `max_links`.
+
+  PHP hides the settings of an extension it has not loaded from `ini_get()`, so they are read with `get_cfg_var()`: set
+  them in php.ini or with `-d`, not with `ini_set()`. The formats can also be changed at run time in
+  `FirebirdPure\Ibase\Runtime::$dateFormat`, `$timeFormat`, `$timestampFormat`, `$timeTzFormat` and `$timestampTzFormat`.
+  "The system's time zone" is what the C library's `mktime()` would use: `TZ`, else `/etc/localtime` or `/etc/timezone`;
+  on Windows, where none of these is read, PHP's default zone is taken instead. Not read: `allow_persistent`,
+  `max_persistent` and `reuse_connections`, as there are no persistent connections.
 - `ibase_get_client_version()` and its two companions return the version of this library, since there is no client library.
 
 ## Low-level API

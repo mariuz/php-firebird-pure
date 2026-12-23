@@ -90,7 +90,7 @@ function ibase_param_info(mixed $query, int $field_number): array|false
     return R::fieldInfo($query, $field_number, true);
 }
 
-function ibase_affected_rows(mixed $link_identifier = null): int
+function ibase_affected_rows(mixed $link_identifier = null): int|false
 {
     return R::affectedRows($link_identifier);
 }
@@ -375,7 +375,7 @@ function fbird_param_info(mixed $query, int $field_number): array|false
     return R::fieldInfo($query, $field_number, true);
 }
 
-function fbird_affected_rows(mixed $link_identifier = null): int
+function fbird_affected_rows(mixed $link_identifier = null): int|false
 {
     return R::affectedRows($link_identifier);
 }

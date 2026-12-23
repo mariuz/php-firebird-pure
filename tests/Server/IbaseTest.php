@@ -333,6 +333,89 @@ final class IbaseTest extends TestCase
         }
     }
 
+    /** Setting profiles for tests/scenarios/ibase_ini_more.php */
+    private const MORE_INI = [
+        'default' => [],
+        // IBASE_WRITE | IBASE_COMMITTED | IBASE_WAIT | IBASE_LOCK_TIMEOUT: with IBASE_REC_VERSION too, php-firebird 6.1.1 writes
+        // 9 bytes into its 8-byte transaction parameter buffer, which breaks the call on PHP 8.4
+        'fixed' => ['legacy_flags' => '0', 'warnings' => '-1', 'default_trans_params' => '649', 'default_lock_timeout' => '3',
+            'timeformat_tz' => 'H.i e', 'timestampformat_tz' => 'd/m/Y H.i e'],
+        'unixtime only' => ['legacy_flags' => '1', 'warnings' => '1', 'default_trans_params' => '272'],
+        'bad timeout' => ['legacy_flags' => '2', 'default_trans_params' => '640', 'timeformat_tz' => '', 'timestampformat_tz' => ''],
+    ];
+
+    /** @return array<string,mixed> the output of tests/scenarios/ibase_ini_more.php with a profile of MORE_INI */
+    private function moreIniScenario(bool $withExtension, string $profile): array
+    {
+        $db = Server::createDatabase('ibini2');
+        try {
+            // PHP's zone and the system's differ, for the legacy IBASE_UNIXTIME
+            $php = 'TZ=America/New_York ' . escapeshellarg(PHP_BINARY) . ' -d date.timezone=Europe/Bucharest';
+            if (!$withExtension && \extension_loaded('interbase')) {
+                $php .= ' -n';
+                foreach (['gmp', 'bcmath', 'openssl'] as $ext) {
+                    if (\extension_loaded($ext) && is_file(\ini_get('extension_dir') . "/$ext." . PHP_SHLIB_SUFFIX)) {
+                        $php .= ' -d extension=' . $ext;
+                    }
+                }
+            }
+            foreach (self::MORE_INI[$profile] as $name => $value) {
+                $php .= ' -d ' . escapeshellarg("ibase.$name=$value");
+            }
+            $text = (string) shell_exec($php . ' ' . escapeshellarg(\dirname(__DIR__) . '/scenarios/ibase_ini_more.php') . ' '
+                . escapeshellarg(Server::name($db)) . ' ' . escapeshellarg(Server::user()) . ' ' . escapeshellarg(Server::password())
+                . ' ' . Server::major() . ' 2>&1');
+            $out = json_decode($text, true);
+            self::assertIsArray($out, "The scenario did not finish ($profile):\n" . substr($text, 0, 3000));
+            self::assertSame($withExtension ? 'extension' : 'pure', $out['implementation']);
+            return $out;
+        } finally {
+            Server::dropDatabase($db);
+        }
+    }
+
+    /** default_trans_params, default_lock_timeout, the *_tz formats, legacy_flags and warnings */
+    public function testMoreIniSettings(): void
+    {
+        if (\extension_loaded('interbase') && !\function_exists('shell_exec')) {
+            self::markTestSkipped('Needs shell_exec to run without the interbase extension');
+        }
+        if (PHP_OS_FAMILY === 'Windows') {
+            self::markTestSkipped('Sets TZ for one command, as a POSIX shell does');
+        }
+        $outs = [];
+        foreach (array_keys(self::MORE_INI) as $profile) {
+            $outs[$profile] = $this->moreIniScenario(false, $profile);
+        }
+        // the old behaviours, on by default
+        self::assertSame([1, 1, 2, 2], [$outs['default']['insert result'], $outs['default']['affected after insert'],
+            $outs['default']['update result'], $outs['default']['affected after update']]);
+        // 2026-12-23 in New York, the system's zone; a TIME on 1899-12-31
+        self::assertSame([1798002000, -2208989699, 1798069501], $outs['default']['unixtime']);
+        // without them: a handle for every statement, the count on demand, IBASE_UNIXTIME in UTC and not for TIME
+        self::assertSame(['handle', false, 1], [$outs['fixed']['insert result'], $outs['fixed']['affected after insert'],
+            $outs['fixed']['query affected after insert']]);
+        self::assertSame(['handle', false, 2], [$outs['fixed']['update result'], $outs['fixed']['affected after update'],
+            $outs['fixed']['query affected after update']]);
+        self::assertSame([1797984000, '18:45:01', 1798051501], $outs['fixed']['unixtime']);
+        self::assertSame(3, $outs['fixed']['default transaction'][2]);
+        self::assertSame('notice: ibase_execute(): Implicitly closing an open cursor', $outs['fixed']['execute an open cursor again'][2][0] ?? null);
+        self::assertSame([], $outs['fixed']['execute a procedure again']);
+        self::assertSame(['ibase_query(): Invalid timeout parameter'], $outs['bad timeout']['warnings at start']);
+        if (Server::major() >= 4) {
+            self::assertSame([1, '18.45 Europe/Bucharest', '23/12/2026 18.45 Europe/Bucharest'], \array_slice($outs['fixed']['zoned'][0], 0, 3));
+            self::assertSame([1798044301], $outs['default']['zoned unixtime']);
+            self::assertSame([1, '', ''], \array_slice($outs['bad timeout']['zoned'][0], 0, 3));
+        }
+        if (\extension_loaded('interbase')) {
+            foreach (array_keys(self::MORE_INI) as $profile) {
+                $ext = $this->moreIniScenario(true, $profile);
+                unset($ext['implementation'], $outs[$profile]['implementation']);
+                self::assertSame($ext, $outs[$profile], $profile);
+            }
+        }
+    }
+
     public function testIniSettings(): void
     {
         if (\extension_loaded('interbase') && !\function_exists('shell_exec')) {

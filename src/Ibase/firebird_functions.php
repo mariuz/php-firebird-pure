@@ -171,7 +171,7 @@ function firebird_param_info(mixed $query, int $field_number): array|false
     }
 }
 
-function firebird_affected_rows(mixed $link_identifier = null): int
+function firebird_affected_rows(mixed $link_identifier = null): int|false
 {
     $previous = R::enter('firebird');
     try {

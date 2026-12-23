@@ -28,6 +28,9 @@ final class Runtime
     public static string $dateFormat = 'Y-m-d';
     public static string $timeFormat = 'H:i:s';
     public static string $timestampFormat = 'Y-m-d H:i:s';
+    /** The same for TIME WITH TIME ZONE and TIMESTAMP WITH TIME ZONE (ibase.timeformat_tz, ibase.timestampformat_tz) */
+    public static string $timeTzFormat = 'H:i:s e';
+    public static string $timestampTzFormat = 'Y-m-d H:i:s e';
     /** Used when ibase_connect() is called without them; null means the php.ini setting ibase.default_*, then ISC_USER / ISC_PASSWORD */
     public static ?string $defaultUser = null;
     public static ?string $defaultPassword = null;
@@ -45,6 +48,7 @@ final class Runtime
     private static array $handlers = [];
     private static bool $dispatching = false;
     private static bool $iniRead = false;
+    private static ?\DateTimeZone $systemZone = null;
     /** The prefix of the function being called, ibase or firebird, for the messages */
     private static string $api = 'ibase';
 
@@ -77,12 +81,69 @@ final class Runtime
     {
         self::$iniRead = true;
         foreach (['dateFormat' => ['ibase.dateformat', 'Y-m-d'], 'timeFormat' => ['ibase.timeformat', 'H:i:s'],
-            'timestampFormat' => ['ibase.timestampformat', 'Y-m-d H:i:s']] as $prop => [$name, $default]) {
+            'timestampFormat' => ['ibase.timestampformat', 'Y-m-d H:i:s'], 'timeTzFormat' => ['ibase.timeformat_tz', 'H:i:s e'],
+            'timestampTzFormat' => ['ibase.timestampformat_tz', 'Y-m-d H:i:s e']] as $prop => [$name, $default]) {
             $v = self::ini($name);
             if ($v !== null && self::$$prop === $default) {
                 self::$$prop = $v;
             }
         }
+    }
+
+    /** An integer ibase.* setting, or its default when it is not set */
+    private static function iniInt(string $name, int $default): int
+    {
+        $v = self::ini($name);
+        return $v === null ? $default : (int) $v;
+    }
+
+    /**
+     * ibase.legacy_flags of php-firebird 6.1.1: which old behaviours to keep, all by default (-1).
+     * 1: IBASE_UNIXTIME in the system's time zone, TIME too; 2: the query functions return the number of changed rows.
+     */
+    private static function legacy(int $flag): bool
+    {
+        return (self::iniInt('ibase.legacy_flags', -1) & $flag) !== 0;
+    }
+
+    /**
+     * The time zone of the system, which the C library's mktime() uses and php-firebird's legacy IBASE_UNIXTIME with
+     * it: TZ, else /etc/localtime or /etc/timezone, else (on Windows, for one) PHP's default zone.
+     */
+    private static function systemZone(): \DateTimeZone
+    {
+        if (self::$systemZone !== null) {
+            return self::$systemZone;
+        }
+        $name = null;
+        $tz = getenv('TZ');
+        if (\is_string($tz) && $tz !== '') {
+            $name = ltrim($tz, ':');
+        } elseif (PHP_OS_FAMILY !== 'Windows') {
+            $link = @readlink('/etc/localtime');
+            if (\is_string($link) && ($at = strpos($link, 'zoneinfo/')) !== false) {
+                $name = substr($link, $at + 9);
+            } elseif (is_file('/etc/timezone')) {
+                $name = trim((string) file_get_contents('/etc/timezone'));
+            }
+        }
+        try {
+            return self::$systemZone = new \DateTimeZone($name ?? date_default_timezone_get());
+        } catch (\Exception) {
+            return self::$systemZone = new \DateTimeZone('UTC');
+        }
+    }
+
+    /** The ibase_* (or fbird_*, firebird_*) function the program called, for warnings that php-firebird gives in its name */
+    private static function caller(): string
+    {
+        $name = 'ibase_trans';
+        foreach (debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS) as $frame) {
+            if (!isset($frame['class']) && preg_match('/^(ibase|fbird|firebird)_/', $frame['function'])) {
+                $name = $frame['function'];
+            }
+        }
+        return $name;
     }
 
     /** php-firebird reads ibase.default_user / default_password for ibase_connect() only; elsewhere fbclient reads ISC_USER / ISC_PASSWORD */
@@ -218,7 +279,10 @@ final class Runtime
         }
         $link = self::link($linkOrTrans);
         if ($link->default === null) {
-            $link->default = new Trans($link, $link->conn->startTransaction(), true);
+            // ibase.default_trans_params and ibase.default_lock_timeout, as php-firebird builds them
+            $params = self::iniInt('ibase.default_trans_params', 0);
+            $tpb = $params === 0 ? null : self::tpb($params, self::iniInt('ibase.default_lock_timeout', 0), self::caller());
+            $link->default = new Trans($link, $link->conn->startTransaction($tpb), true);
         }
         return $link->default;
     }
@@ -301,7 +365,7 @@ final class Runtime
     }
 
     /** The parameter buffer for the flags of ibase_trans(), item for item as php-firebird builds it. */
-    private static function tpb(int $flags, int $timeout): string
+    private static function tpb(int $flags, int $timeout, string $fn = 'ibase_trans'): string
     {
         if ($flags === IBASE_DEFAULT) {
             return ''; // the server's defaults
@@ -330,7 +394,7 @@ final class Runtime
             $tpb .= \chr(Connection::TPB_WAIT);
             if ($flags & IBASE_LOCK_TIMEOUT) {
                 if ($timeout <= 0 || $timeout > 0x7FFF) {
-                    trigger_error(self::named('ibase_trans(): Invalid timeout parameter'), E_USER_WARNING);
+                    trigger_error(self::named($fn . '(): Invalid timeout parameter'), E_USER_WARNING);
                 } else {
                     $tpb .= \chr(Connection::TPB_LOCK_TIMEOUT) . "\x02" . pack('v', $timeout);
                 }
@@ -478,6 +542,9 @@ final class Runtime
             // the default transaction it was prepared in has ended: carry on in the current one
             $tr = $query->trans = self::trans($tr->link);
         }
+        if ((self::iniInt('ibase.warnings', 0) & 1) && $query->st->hasCursor() && $query->st->type !== Statement::TYPE_EXEC_PROCEDURE) {
+            trigger_error(self::named('ibase_execute(): Implicitly closing an open cursor'), E_USER_NOTICE);
+        }
         try {
             return self::run('ibase_execute', $query->st, $tr, $bind, false);
         } catch (FirebirdException $e) {
@@ -486,25 +553,30 @@ final class Runtime
     }
 
     /**
-     * A string for a DATE, TIME or TIMESTAMP parameter read with the configured format, in UTC (no daylight saving gap),
-     * as php-firebird 6.1.1 does. A string that does not match, or with a year outside 1..9999, goes to Firebird as text.
+     * A string for a date or time parameter read with the configured format, as php-firebird 6.1.1 does: zone-less types
+     * in UTC (no daylight saving gap), zoned ones in PHP's default zone unless the string has one. A string that does not match, or with a year outside 1..9999, goes to Firebird as text.
      */
     private static function parseDate(string $v, int $type): string|\DateTimeImmutable
     {
         $format = match ($type) {
             Column::SQL_DATE => self::$dateFormat,
             Column::SQL_TIME => self::$timeFormat,
-            default => self::$timestampFormat,
+            Column::SQL_TIMESTAMP => self::$timestampFormat,
+            Column::SQL_TIME_TZ, Column::SQL_TIME_TZ_EX => self::$timeTzFormat,
+            default => self::$timestampTzFormat,
         };
         if ($format === '') {
             return $v;
         }
-        $d = \DateTimeImmutable::createFromFormat($format, $v, new \DateTimeZone('UTC'));
+        // zoned types take PHP's default zone for a string without one
+        $zoned = !\in_array($type, [Column::SQL_DATE, Column::SQL_TIME, Column::SQL_TIMESTAMP], true);
+        $d = \DateTimeImmutable::createFromFormat($format, $v, $zoned ? null : new \DateTimeZone('UTC'));
         if ($d === false) {
             return $v;
         }
         $year = (int) $d->format('Y');
-        if ($type !== Column::SQL_TIME && ($year < 1 || $year > 9999)) {
+        $dated = $type !== Column::SQL_TIME && $type !== Column::SQL_TIME_TZ && $type !== Column::SQL_TIME_TZ_EX;
+        if ($dated && ($year < 1 || $year > 9999)) {
             return $v;
         }
         return $d;
@@ -525,14 +597,16 @@ final class Runtime
             $v = $bind[$i];
             if (($p->type === Column::SQL_BLOB || $p->type === Column::SQL_ARRAY) && \is_string($v) && \strlen($v) === 18 && preg_match('/^0x[0-9a-fA-F]{16}$/', $v)) {
                 $v = BlobId::fromString($v);
-            } elseif (\is_string($v) && ($p->type === Column::SQL_DATE || $p->type === Column::SQL_TIME || $p->type === Column::SQL_TIMESTAMP)) {
+            } elseif (\is_string($v) && \in_array($p->type, [Column::SQL_DATE, Column::SQL_TIME, Column::SQL_TIMESTAMP, Column::SQL_TIME_TZ,
+                Column::SQL_TIMESTAMP_TZ, Column::SQL_TIME_TZ_EX, Column::SQL_TIMESTAMP_TZ_EX], true)) {
                 $v = self::parseDate($v, $p->type);
             }
             $values[] = $v;
         }
         $hasRows = (bool) $st->columns;
+        $count = !$hasRows && self::legacy(2);
         try {
-            $st->execute($tr->handle, $values, !$hasRows);
+            $st->execute($tr->handle, $values, $count);
         } catch (FirebirdException $e) {
             if ($owned) {
                 $st->free();
@@ -543,6 +617,11 @@ final class Runtime
             if ($st->hasCursor()) {
                 $tr->cursors[$st] = true;
             }
+            return new Result($st, $tr, $owned);
+        }
+        if (!$count) {
+            // without the legacy flag, a handle for every statement; ibase_query_affected_rows() asks for the count
+            $tr->affected = 0;
             return new Result($st, $tr, $owned);
         }
         $affected = \in_array($st->type, [Statement::TYPE_INSERT, Statement::TYPE_UPDATE, Statement::TYPE_DELETE], true) ? $st->affectedRows() : 0;
@@ -705,9 +784,12 @@ final class Runtime
         throw new \TypeError('supplied resource is not a valid Firebird/InterBase query resource');
     }
 
-    public static function affectedRows(mixed $linkOrTrans = null): int
+    public static function affectedRows(mixed $linkOrTrans = null): int|false
     {
         self::reset();
+        if (!self::legacy(2)) {
+            return false; // php-firebird does not read the count then
+        }
         if ($linkOrTrans instanceof Trans) {
             return $linkOrTrans->affected;
         }
@@ -717,12 +799,51 @@ final class Runtime
 
     // ------------------------------------------------------------------ fetching
 
+    /**
+     * A date or time column as php-firebird 6.1.1 returns it: a string in the configured format, or with IBASE_UNIXTIME
+     * a timestamp. The legacy IBASE_UNIXTIME (ibase.legacy_flags 1, the default) reads zone-less values in the system's
+     * time zone and a TIME on 1899-12-31; without it they are read in UTC and a TIME stays a string. A zoned
+     * TIMESTAMP gives its own moment either way.
+     */
+    private static function dateOut(string $how, string $v, int $flags): string|int
+    {
+        if ($flags & IBASE_UNIXTIME) {
+            if ($how === 'S') {
+                return (new \DateTimeImmutable($v))->getTimestamp();
+            }
+            $legacy = self::legacy(1);
+            if ($how === 'd' || $how === 's') {
+                return (new \DateTimeImmutable($v, $legacy ? self::systemZone() : new \DateTimeZone('UTC')))->getTimestamp();
+            }
+            if ($legacy) {
+                $local = $how === 'T' ? (string) preg_replace('/ \S+$/', '', $v) : $v;
+                return (new \DateTimeImmutable('1899-12-31 ' . $local, self::systemZone()))->getTimestamp();
+            }
+        }
+        [$format, $default] = match ($how) {
+            'd' => [self::$dateFormat, 'Y-m-d'],
+            't' => [self::$timeFormat, 'H:i:s'],
+            's' => [self::$timestampFormat, 'Y-m-d H:i:s'],
+            'T' => [self::$timeTzFormat, 'H:i:s e'],
+            default => [self::$timestampTzFormat, 'Y-m-d H:i:s e'],
+        };
+        if ($format === $default) {
+            return $v; // the driver's own text is this format
+        }
+        $d = match ($how) {
+            't' => new \DateTimeImmutable('1970-01-01 ' . $v),
+            'T' => new \DateTimeImmutable('2020-01-01 ' . $v),
+            default => new \DateTimeImmutable($v),
+        };
+        return $d->format($format);
+    }
+
     /** @return array<int,mixed>|false */
     public static function fetchRow(string $fn, mixed $result, int $flags): array|false
     {
         self::reset();
         $result = self::result($result);
-        if ($result->st === null) {
+        if ($result->st === null || $result->st->columns === []) {
             return false;
         }
         try {
@@ -748,25 +869,11 @@ final class Runtime
                         $row[$i] = ($flags & IBASE_FETCH_ARRAYS) ? $result->st->readArray($i, $v) : (string) $v;
                         break;
                     case 's':
-                        if ($flags & IBASE_UNIXTIME) {
-                            $row[$i] = (int) strtotime($v);
-                        } elseif (self::$timestampFormat !== 'Y-m-d H:i:s') {
-                            $row[$i] = date_create_immutable($v)->format(self::$timestampFormat);
-                        }
-                        break;
                     case 'd':
-                        if ($flags & IBASE_UNIXTIME) {
-                            $row[$i] = (int) strtotime($v . ' 00:00:00');
-                        } elseif (self::$dateFormat !== 'Y-m-d') {
-                            $row[$i] = date_create_immutable($v)->format(self::$dateFormat);
-                        }
-                        break;
                     case 't':
-                        if ($flags & IBASE_UNIXTIME) {
-                            $row[$i] = (int) strtotime('1970-01-01 ' . $v);
-                        } elseif (self::$timeFormat !== 'H:i:s') {
-                            $row[$i] = date_create_immutable('1970-01-01 ' . $v)->format(self::$timeFormat);
-                        }
+                    case 'S':
+                    case 'T':
+                        $row[$i] = self::dateOut($how, $v, $flags);
                         break;
                 }
             }
@@ -796,6 +903,14 @@ final class Runtime
                     break;
                 case Column::SQL_TIME:
                     $out[$i] = 't';
+                    break;
+                case Column::SQL_TIMESTAMP_TZ:
+                case Column::SQL_TIMESTAMP_TZ_EX:
+                    $out[$i] = 'S';
+                    break;
+                case Column::SQL_TIME_TZ:
+                case Column::SQL_TIME_TZ_EX:
+                    $out[$i] = 'T';
                     break;
             }
         }

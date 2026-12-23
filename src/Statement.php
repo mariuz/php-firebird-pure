@@ -718,9 +718,7 @@ final class Statement
                 continue;
             }
             if ($v instanceof \DateTimeInterface) {
-                $v = $target->type === Column::SQL_DATE ? $v->format('Y-m-d')
-                    : ($target->type === Column::SQL_TIME ? $v->format('H:i:s.u') : $v->format('Y-m-d H:i:s.u'));
-                $v = preg_replace('/(\.\d{4})\d\d$/', '$1', $v);
+                $v = self::dateText($v, $target->type);
             } elseif (\is_resource($v)) {
                 $v = stream_get_contents($v);
             } elseif (!\is_string($v)) {
@@ -837,6 +835,23 @@ final class Statement
     }
 
     /** True when a cursor is open and rows may remain. */
+    /**
+     * A date object as the text Firebird reads for a column of this type: fractions to 1/10000 s, and for a zoned
+     * type its zone, a region by its name, an offset or an abbreviation as the offset.
+     *
+     * @internal
+     */
+    public static function dateText(\DateTimeInterface $v, int $type): string
+    {
+        $timeOnly = \in_array($type, [Column::SQL_TIME, Column::SQL_TIME_TZ, Column::SQL_TIME_TZ_EX], true);
+        $text = $type === Column::SQL_DATE ? $v->format('Y-m-d') : ($timeOnly ? $v->format('H:i:s.u') : $v->format('Y-m-d H:i:s.u'));
+        $text = (string) preg_replace('/(\.\d{4})\d\d$/', '$1', $text);
+        if (\in_array($type, [Column::SQL_TIME_TZ, Column::SQL_TIMESTAMP_TZ, Column::SQL_TIME_TZ_EX, Column::SQL_TIMESTAMP_TZ_EX], true)) {
+            $text .= ' ' . ((json_decode((string) json_encode($v), true)['timezone_type'] ?? 0) === 3 ? $v->format('e') : $v->format('P'));
+        }
+        return $text;
+    }
+
     public function hasCursor(): bool
     {
         return $this->cursorOpen;
