@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **php.ini settings** of php-firebird: `ibase.default_db`, `default_user`, `default_password`, `default_charset`,
+  `dateformat`, `timeformat`, `timestampformat` and `max_links` are read, and give the same results as php-firebird in a new
+  comparison. The date formats now also parse string parameters, as in php-firebird: `'23/12/2026'` for a `DATE` with
+  `ibase.dateformat=d/m/Y`. Before, the defaults were read with `ini_get()`, which returns nothing without the extension, so
+  they never applied. An empty user, password, database or character set in `ibase_connect()` now means the default, as
+  there; `ibase_service_attach()` and `IBASE_CREATE` don't take the php.ini defaults, also as there.
 - **`PDO::FETCH_LAZY`**: `fetch()` returns a `FirebirdPure\PDORow`, which behaves as PDO's `PDORow` in the comparison with
   `pdo_firebird`: columns by name (`$row->NAME`, `$row['NAME']`) and by position (`$row[0]`), `queryString`, read-only, one
   object per statement that each fetch refills, refused by `fetchAll()`. It is not an instance of PDO's `PDORow`, which is

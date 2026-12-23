@@ -46,7 +46,7 @@ $features = [
     ['area' => 'PHP APIs', 'feature' => 'PDO style (FirebirdPure\\PDO), compared with pdo_firebird', 'status' => 'yes', 'note' => '133 checks equal'],
     ['area' => 'PHP APIs', 'feature' => 'PDO::FETCH_LAZY, ATTR_STATEMENT_CLASS', 'status' => 'yes', 'note' => 'compared with pdo_firebird; the row class is FirebirdPure\\PDORow'],
     ['area' => 'PHP APIs', 'feature' => 'Persistent connections', 'status' => 'no'],
-    ['area' => 'PHP APIs', 'feature' => 'ibase_* / fbird_* functions, compared with php-firebird', 'status' => 'partial', 'note' => 'all functions; handles are objects, few php.ini settings'],
+    ['area' => 'PHP APIs', 'feature' => 'ibase_* / fbird_* functions, compared with php-firebird', 'status' => 'partial', 'note' => 'all functions; handles are objects; php.ini defaults, date formats and max_links, not the persistent-link settings'],
     ['area' => 'PHP APIs', 'feature' => 'Low-level Connection and Statement classes', 'status' => 'yes'],
     ['area' => 'PHP APIs', 'feature' => 'PHP 8.1 to 8.6, 64-bit', 'status' => 'yes', 'note' => 'tested on Linux only'],
     ['area' => 'PHP APIs', 'feature' => '32-bit PHP', 'status' => 'no'],

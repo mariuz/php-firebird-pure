@@ -222,6 +222,66 @@ final class IbaseTest extends TestCase
     }
 
     /** The same scenario through php-firebird and through this library must give the same results. */
+    /** @return array<string,mixed> the output of tests/scenarios/ibase_ini.php, run with ibase.* settings given by -d */
+    private function iniScenario(bool $withExtension): array
+    {
+        $db = Server::createDatabase('ibini');
+        try {
+            $php = escapeshellarg(PHP_BINARY);
+            if (!$withExtension && \extension_loaded('interbase')) {
+                $php .= ' -n';
+                foreach (['gmp', 'bcmath', 'openssl'] as $ext) {
+                    if (\extension_loaded($ext) && is_file(\ini_get('extension_dir') . "/$ext." . PHP_SHLIB_SUFFIX)) {
+                        $php .= ' -d extension=' . $ext;
+                    }
+                }
+            }
+            foreach ([
+                'default_db' => Server::name($db), 'default_user' => Server::user(), 'default_password' => Server::password(),
+                'default_charset' => 'UTF8', 'dateformat' => 'd/m/Y', 'timeformat' => 'H.i', 'timestampformat' => 'd/m/Y H:i:s',
+                'max_links' => '2',
+            ] as $name => $value) {
+                $php .= ' -d ' . escapeshellarg("ibase.$name=$value");
+            }
+            $text = (string) shell_exec($php . ' ' . escapeshellarg(\dirname(__DIR__) . '/scenarios/ibase_ini.php') . ' 2>&1');
+            $out = json_decode($text, true);
+            self::assertIsArray($out, "The scenario did not finish:\n" . substr($text, 0, 3000));
+            self::assertSame($withExtension ? 'extension' : 'pure', $out['implementation']);
+            return $out;
+        } finally {
+            Server::dropDatabase($db);
+        }
+    }
+
+    public function testIniSettings(): void
+    {
+        if (\extension_loaded('interbase') && !\function_exists('shell_exec')) {
+            self::markTestSkipped('Needs shell_exec to run without the interbase extension');
+        }
+        $out = $this->iniScenario(false);
+        self::assertTrue($out['connect with defaults']);
+        self::assertSame(strtoupper(Server::user()), $out['user']);
+        self::assertSame('UTF8', $out['charset']);
+        self::assertSame([1, false, []], $out['insert formatted']);
+        self::assertSame([1, '23/12/2026', '18.45', '23/12/2026 18:45:01', '2026-12-23', '18:45:00.0000', '2026-12-23 18:45:01.0000'], $out['rows'][0]);
+        self::assertSame([2, '24/12/2026', '07.08', '24/12/2026 07:08:09', '2026-12-24', '07:08:09.0000', '2026-12-24 07:08:09.1234'], $out['rows'][1]);
+        self::assertFalse($out['insert neither'][0]);
+        self::assertSame([true, 'NONE'], $out['second link']);
+        self::assertSame([false, 'Too many open links (2)', ['ibase_connect(): Too many open links (2)']], $out['third link']);
+        self::assertSame([true, 'WIN1252'], $out['after a close']);
+        if (\extension_loaded('interbase')) {
+            $ext = $this->iniScenario(true);
+            unset($ext['implementation'], $out['implementation']);
+            if (Server::major() < 3) {
+                // without a user, a Firebird 3+ client is refused by a 2.5 service manager before it asks for one
+                self::assertSame('ibase_service_attach(): connection rejected by remote interface', $ext['warnings'][1]);
+                self::assertStringStartsWith('ibase_service_attach(): Cannot attach to services manager', $out['warnings'][1]);
+                unset($ext['warnings'][1], $out['warnings'][1]);
+            }
+            self::assertSame($ext, $out);
+        }
+    }
+
     public function testSameResultsAsPhpFirebird(): void
     {
         if (!\extension_loaded('interbase')) {

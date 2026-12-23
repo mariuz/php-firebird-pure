@@ -158,8 +158,15 @@ differences listed below. Implemented and compared:
 - `IBASE_LOCK_TIMEOUT` works as in php-firebird: with `IBASE_WAIT`, followed by the seconds, as in
   `ibase_trans(IBASE_WAIT | IBASE_LOCK_TIMEOUT, 5, $link)`. The flags of `ibase_trans()` make the same parameter buffer as
   there: a flag left out leaves that setting to the server.
-- All functions of php-firebird 6.1.1 exist. Not implemented: the `ibase.*` php.ini settings other than the defaults for user, password, charset and database. The date formats are
-  the static properties `FirebirdPure\Ibase\Runtime::$dateFormat`, `$timeFormat`, `$timestampFormat` (PHP `date()` patterns).
+- All functions of php-firebird 6.1.1 exist.
+- These `ibase.*` php.ini settings work as in php-firebird, compared with it: `default_db`, `default_user`,
+  `default_password` and `default_charset` (for `ibase_connect()` without them, or with an empty string), `dateformat`,
+  `timeformat` and `timestampformat` (PHP `date()` patterns, for columns read and for string parameters written; a string
+  that does not match goes to Firebird as text), and `max_links`. PHP hides the settings of an extension it has not loaded
+  from `ini_get()`, so they are read with `get_cfg_var()`: set them in php.ini or with `-d`, not with `ini_set()`. The
+  formats can also be changed at run time in `FirebirdPure\Ibase\Runtime::$dateFormat`, `$timeFormat` and
+  `$timestampFormat`. Not read: `allow_persistent`, `max_persistent`, `reuse_connections` (there are no persistent
+  connections), the `*_tz` formats, `default_trans_params`, `default_lock_timeout`, `legacy_flags` and `warnings`.
 - `ibase_get_client_version()` and its two companions return the version of this library, since there is no client library.
 
 ## Low-level API

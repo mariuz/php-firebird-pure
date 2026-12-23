@@ -21,11 +21,14 @@ final class Runtime
 {
     public const VERSION = '0.4.1';
 
-    /** PHP date() patterns, like the ibase.dateformat / timeformat / timestampformat settings of php-firebird 6.1.1 */
+    /**
+     * PHP date() patterns, as the ibase.dateformat / timeformat / timestampformat settings of php-firebird 6.1.1: for
+     * columns read and for string parameters written. Their starting values come from those php.ini settings, if set.
+     */
     public static string $dateFormat = 'Y-m-d';
     public static string $timeFormat = 'H:i:s';
     public static string $timestampFormat = 'Y-m-d H:i:s';
-    /** Used when ibase_connect() is called without them (the extension reads ibase.default_* from php.ini) */
+    /** Used when ibase_connect() is called without them; null means the php.ini setting ibase.default_*, then ISC_USER / ISC_PASSWORD */
     public static ?string $defaultUser = null;
     public static ?string $defaultPassword = null;
     public static ?string $defaultCharset = null;
@@ -41,16 +44,54 @@ final class Runtime
     /** @var array<int,EventHandler> */
     private static array $handlers = [];
     private static bool $dispatching = false;
+    private static bool $iniRead = false;
 
     // ------------------------------------------------------------------ errors
 
     private static function reset(): void
     {
+        if (!self::$iniRead) {
+            self::readIni();
+        }
         self::$errmsg = false;
         self::$errcode = false;
         if (self::$handlers !== [] && !self::$dispatching) {
             self::dispatchEvents();
         }
+    }
+
+    /**
+     * An ibase.* setting from php.ini or -d. PHP keeps settings of extensions it has not loaded out of ini_get(), so
+     * without php-firebird they are read with get_cfg_var(). Null when not set.
+     */
+    public static function ini(string $name): ?string
+    {
+        $v = \extension_loaded('interbase') ? ini_get($name) : get_cfg_var($name);
+        return \is_string($v) ? $v : null;
+    }
+
+    /** The date formats start from php.ini; a property already changed by the program keeps its value. */
+    private static function readIni(): void
+    {
+        self::$iniRead = true;
+        foreach (['dateFormat' => ['ibase.dateformat', 'Y-m-d'], 'timeFormat' => ['ibase.timeformat', 'H:i:s'],
+            'timestampFormat' => ['ibase.timestampformat', 'Y-m-d H:i:s']] as $prop => [$name, $default]) {
+            $v = self::ini($name);
+            if ($v !== null && self::$$prop === $default) {
+                self::$$prop = $v;
+            }
+        }
+    }
+
+    /** php-firebird reads ibase.default_user / default_password for ibase_connect() only; elsewhere fbclient reads ISC_USER / ISC_PASSWORD */
+    private static function defaultUser(bool $ini = false): string
+    {
+        return self::$defaultUser ?? (($ini ? self::ini('ibase.default_user') ?? '' : '') ?: (getenv('ISC_USER') ?: ''));
+    }
+
+    private static function defaultPassword(bool $ini = false): string
+    {
+        return self::$defaultPassword ?? (($ini ? self::ini('ibase.default_password') ?? '' : '') ?: (getenv('ISC_PASSWORD') ?: ''));
     }
 
     /** @return false */
@@ -82,10 +123,19 @@ final class Runtime
     public static function connect(string $fn, ?string $database, ?string $username, ?string $password, ?string $charset, mixed $buffers, mixed $dialect, ?string $role): Link|false
     {
         self::reset();
-        $database ??= self::$defaultDatabase ?? (ini_get('ibase.default_db') ?: null);
-        $username ??= self::$defaultUser ?? (ini_get('ibase.default_user') ?: (getenv('ISC_USER') ?: ''));
-        $password ??= self::$defaultPassword ?? (ini_get('ibase.default_password') ?: (getenv('ISC_PASSWORD') ?: ''));
-        $charset ??= self::$defaultCharset ?? (ini_get('ibase.default_charset') ?: 'NONE');
+        // as in php-firebird, an empty argument means the default too
+        if ($database === null || $database === '') {
+            $database = self::$defaultDatabase ?? self::ini('ibase.default_db');
+        }
+        if ($username === null || $username === '') {
+            $username = self::defaultUser(true);
+        }
+        if ($password === null || $password === '') {
+            $password = self::defaultPassword(true);
+        }
+        if ($charset === null || $charset === '') {
+            $charset = self::$defaultCharset ?? ((self::ini('ibase.default_charset') ?? '') ?: 'NONE');
+        }
         if ($database === null || $database === '') {
             return self::fail($fn, new \InvalidArgumentException('No database given'));
         }
@@ -93,6 +143,13 @@ final class Runtime
         $link = self::$links[$key] ?? null;
         if ($link !== null && $link->conn->isOpen()) {
             return self::$default = $link;
+        }
+        $max = (int) (self::ini('ibase.max_links') ?? -1);
+        if ($max !== -1) {
+            $open = \count(array_filter(self::$links, static fn (Link $l): bool => $l->conn->isOpen()));
+            if ($open >= $max) {
+                return self::fail($fn, new \RuntimeException("Too many open links ($open)"));
+            }
         }
         try {
             $conn = new Connection(Dsn::parseDatabase($database) + [
@@ -407,6 +464,31 @@ final class Runtime
         }
     }
 
+    /**
+     * A string for a DATE, TIME or TIMESTAMP parameter read with the configured format, in UTC (no daylight saving gap),
+     * as php-firebird 6.1.1 does. A string that does not match, or with a year outside 1..9999, goes to Firebird as text.
+     */
+    private static function parseDate(string $v, int $type): string|\DateTimeImmutable
+    {
+        $format = match ($type) {
+            Column::SQL_DATE => self::$dateFormat,
+            Column::SQL_TIME => self::$timeFormat,
+            default => self::$timestampFormat,
+        };
+        if ($format === '') {
+            return $v;
+        }
+        $d = \DateTimeImmutable::createFromFormat($format, $v, new \DateTimeZone('UTC'));
+        if ($d === false) {
+            return $v;
+        }
+        $year = (int) $d->format('Y');
+        if ($type !== Column::SQL_TIME && ($year < 1 || $year > 9999)) {
+            return $v;
+        }
+        return $d;
+    }
+
     private static function run(string $fn, Statement $st, Trans $tr, array $bind, bool $owned): Result|int|bool
     {
         $n = \count($st->params);
@@ -422,6 +504,8 @@ final class Runtime
             $v = $bind[$i];
             if (($p->type === Column::SQL_BLOB || $p->type === Column::SQL_ARRAY) && \is_string($v) && \strlen($v) === 18 && preg_match('/^0x[0-9a-fA-F]{16}$/', $v)) {
                 $v = BlobId::fromString($v);
+            } elseif (\is_string($v) && ($p->type === Column::SQL_DATE || $p->type === Column::SQL_TIME || $p->type === Column::SQL_TIMESTAMP)) {
+                $v = self::parseDate($v, $p->type);
             }
             $values[] = $v;
         }
@@ -494,8 +578,8 @@ final class Runtime
                 throw new FirebirdException('invalid database handle (no active connection)', [335544324], -904, '08003');
             }
             $options = [
-                'user' => self::$defaultUser ?? (ini_get('ibase.default_user') ?: (getenv('ISC_USER') ?: '')),
-                'password' => self::$defaultPassword ?? (ini_get('ibase.default_password') ?: (getenv('ISC_PASSWORD') ?: '')),
+                'user' => self::defaultUser(),
+                'password' => self::defaultPassword(),
                 'charset' => 'NONE',
                 'databaseCharset' => '',
             ] + self::$connectionOptions;
@@ -1077,8 +1161,8 @@ final class Runtime
     public static function serviceAttach(?string $host, ?string $user, #[\SensitiveParameter] ?string $password): Service|false
     {
         self::reset();
-        $user ??= self::$defaultUser ?? (ini_get('ibase.default_user') ?: (getenv('ISC_USER') ?: ''));
-        $password ??= self::$defaultPassword ?? (ini_get('ibase.default_password') ?: (getenv('ISC_PASSWORD') ?: ''));
+        $user ??= self::defaultUser();
+        $password ??= self::defaultPassword();
         try {
             return new Service(['user' => $user, 'password' => $password]
                 + Dsn::parseDatabase(($host ?? '') === '' ? 'service_mgr' : $host . ':service_mgr') + self::$connectionOptions);
