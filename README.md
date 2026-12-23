@@ -352,7 +352,7 @@ $st->execute($tr, [1, [5, 0, 3, 1, 1, 0, 0, 2, 4, 4, 6, 9], [['1.50', 2, 3], [4,
 - **The snapshots of Firebird 6 (6.0.0.2611) and 5.0.5 (5.0.5.2064) cannot read arrays with more than 360 bytes of
   data** (90 integers; a little less with several dimensions): they store them, and then answer "null or invalid array"
   to every client, the C library included. It is a server regression from November 2026, also on Firebird's 4.0 branch;
-  the released 5.0.4 and older are fine. See [upstream/large-arrays](upstream/large-arrays/ISSUE.md).
+  the released 5.0.4 and older are fine. Reported as [FirebirdSQL/firebird#9490](https://github.com/FirebirdSQL/firebird/issues/9490).
 
 **Batches** (Firebird 4 and later). One statement for many rows, sent together and run in one go:
 

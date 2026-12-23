@@ -1,10 +1,6 @@
 # Draft issue for FirebirdSQL/firebird
 
-Not filed yet. To file it: open <https://github.com/FirebirdSQL/firebird/issues/new>, paste the title below, and paste
-everything under "Issue text" as the body. Attach or paste [repro.sh](repro.sh) and [store.php](store.php). Check first
-that nobody has reported it already (search the issues for `get_array`, `null or invalid array` and `BufferArrayDesc`),
-and rerun repro.sh against the newest snapshots. Checked on 23 December 2026: no such issue, and the bug is in
-6.0.0.2611 and 5.0.5.2064.
+Filed on 23 December 2026: https://github.com/FirebirdSQL/firebird/issues/9490
 
 ---
 

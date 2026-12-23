@@ -1,9 +1,6 @@
 # Draft issue for FirebirdSQL/firebird
 
-Not filed yet. To file it: open <https://github.com/FirebirdSQL/firebird/issues/new>, paste the title below, and paste
-everything under "Issue text" as the body. Attach or paste [repro.sh](repro.sh). Check first that nobody has reported
-it already (search the issues for `p_sqlst_flags` and `AUTOTERM`), and rerun repro.sh against the newest snapshot. Last checked on 23 December 2026 against 6.0.0.2611: still there,
-and no such issue (the closed #8325 and #8409 are about AUTOTERM in isql).
+Filed on 23 December 2026: https://github.com/FirebirdSQL/firebird/issues/9491
 
 ---
 
