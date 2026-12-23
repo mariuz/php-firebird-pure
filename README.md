@@ -61,7 +61,7 @@ offers no way to register a PDO driver from PHP code. You have to name `Firebird
 The object is a `\PDO`, and its statements are `\PDOStatement`s, so they can be passed to
 code that asks for those types.
 
-The same scenario of 111 checks (110 on Firebird 3; [tests/scenarios/pdo.php](tests/scenarios/pdo.php)) is run
+The same scenario of 133 checks (132 on Firebird 3; [tests/scenarios/pdo.php](tests/scenarios/pdo.php)) is run
 through `pdo_firebird` (PHP 8.4, 8.5 and 8.6) and through this class, and the results must be equal,
 value for value and type for type. That covers:
 
@@ -83,9 +83,12 @@ value for value and type for type. That covers:
 
 ### Differences from pdo_firebird
 
-- `ATTR_STATEMENT_CLASS` is implemented but has no test.
-- Not implemented: `PDO::FETCH_LAZY`, persistent connections (`ATTR_PERSISTENT` is ignored),
-  `Pdo\Firebird::getApiVersion()`. `lastInsertId()` fails with `IM001`, as it does in `pdo_firebird`.
+- `PDO::FETCH_LAZY` returns a `FirebirdPure\PDORow`, which behaves as PDO's `PDORow` (read by name or position,
+  read-only, one object per statement that each fetch refills) but is not an instance of it: PHP's class is final.
+- A class given in `ATTR_STATEMENT_CLASS` has to extend `FirebirdPure\PDOStatement`, not `\PDOStatement`. As in PDO, its
+  constructor must not be public.
+- Not implemented: persistent connections (`ATTR_PERSISTENT` is ignored). `getApiVersion()` returns 40, since there is no
+  client library. `lastInsertId()` fails with `IM001`, as it does in `pdo_firebird`.
 - With `ATTR_AUTOCOMMIT` switched off, this class starts a transaction when the first statement needs one.
   `pdo_firebird` has none until `beginTransaction()` is called.
 - `ARRAY` columns are read and written as PHP arrays, see [Arrays](#low-level-api). `pdo_firebird`

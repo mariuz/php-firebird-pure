@@ -353,6 +353,107 @@ return static function (callable $connect, int $serverMajor, array &$out = []): 
     restore_error_handler();
     $db->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
 
+    // FETCH_LAZY. The row class is PDORow in PDO and FirebirdPure\PDORow here, and the statement class
+    // PDOStatement or FirebirdPure\PDOStatement: class names are compared without the namespace.
+    $short = static fn (string $s): string => str_replace(['FirebirdPure\\PDORow', 'FirebirdPure\\PDOStatement'], ['PDORow', 'PDOStatement'], $s);
+    $lazySql = "select id, name, cast(null as integer) as nul, id as id from m where id in (1, 2) order by 1";
+    $try('lazy row', static function () use ($db, $lazySql, $short) {
+        $st = $db->query($lazySql);
+        $r = $st->fetch(\PDO::FETCH_LAZY);
+        return [$short(get_class($r)), $r->ID, $r->NAME, $r->NUL, $r->nope, $r[0], $r[1], $r[2], $r[9], $r['NAME'], $r['0'],
+            $r->queryString === $lazySql, isset($r->ID), isset($r->NUL), isset($r[2]), isset($r['NUL']), isset($r[9]),
+            get_object_vars($r), (array) $r, iterator_to_array((static function () use ($r) { foreach ($r as $k => $v) { yield $k => $v; } })()),
+            json_encode($r), $short(print_r($r, true))];
+    });
+    $try('lazy row is reused', static function () use ($db, $lazySql) {
+        $st = $db->query($lazySql);
+        $a = $st->fetch(\PDO::FETCH_LAZY);
+        $first = $a->ID;
+        $num = $st->fetch(\PDO::FETCH_NUM);
+        $afterNum = $a->ID;
+        $end = $st->fetch(\PDO::FETCH_LAZY);
+        $st2 = $db->query($lazySql);
+        return [$first, $num, $afterNum, $end, $a->ID, $st2->fetch(\PDO::FETCH_LAZY) === $st2->fetch(\PDO::FETCH_LAZY)];
+    });
+    foreach ([
+        'write' => static function ($r) { $r->ID = 5; },
+        'write offset' => static function ($r) { $r[0] = 5; },
+        'unset' => static function ($r) { unset($r->ID); },
+        'serialize' => static function ($r) { serialize($r); },
+        'clone' => static function ($r) { clone $r; },
+    ] as $name => $fn) {
+        $try("lazy row $name", static function () use ($db, $lazySql, $fn, $short, $name) {
+            try {
+                $fn($db->query($lazySql)->fetch(\PDO::FETCH_LAZY));
+                return 'no error';
+            } catch (\Throwable $e) {
+                // the messages name the class, and cloning fails differently: PDO's class cannot be cloned at all
+                return [get_class($e), $name === 'clone' ? null : $short($e->getMessage())];
+            }
+        });
+    }
+    $try('lazy fetch mode', static function () use ($db, $lazySql, $short) {
+        $st = $db->query($lazySql, \PDO::FETCH_LAZY);
+        $ids = [];
+        foreach ($st as $row) {
+            $ids[] = [$short(get_class($row)), $row->ID];
+        }
+        return $ids;
+    });
+    $try('lazy fetchAll', static fn () => $db->query($lazySql)->fetchAll(\PDO::FETCH_LAZY));
+    $try('lazy with props late', static function () use ($db, $lazySql, $short) {
+        $r = $db->query($lazySql)->fetch(\PDO::FETCH_LAZY | \PDO::FETCH_PROPS_LATE); // refused from PHP 8.5 on
+        return [$short(get_class($r)), $r->ID];
+    });
+    $try('new PDORow', static function () use ($db) {
+        $class = $db instanceof \FirebirdPure\PDO ? \FirebirdPure\PDORow::class : 'PDORow';
+        return new $class();
+    });
+
+    // ATTR_STATEMENT_CLASS. A class for this library extends FirebirdPure\PDOStatement, one for PDO's drivers \PDOStatement.
+    $base = get_class($db->query('select 1 from rdb$database'));
+    $suffix = md5($base);
+    if (!class_exists("ScenarioStatement$suffix", false)) {
+        eval("class ScenarioStatement$suffix extends \\$base { public \$args; protected function __construct(...\$a) { \$this->args = \$a; } }
+            class ScenarioPublicCtor$suffix extends \\$base { public function __construct() {} }
+            class ScenarioNoCtor$suffix extends \\$base { }");
+    }
+    $statementClass = static function ($value) use ($db, $short): array {
+        $got = $db->getAttribute(\PDO::ATTR_STATEMENT_CLASS);
+        $got[0] = $short(preg_replace('/[0-9a-f]{32}$/', '', $got[0]));
+        return $got;
+    };
+    $out['statement class default'] = $statementClass(null);
+    foreach ([
+        'set' => ["ScenarioStatement$suffix", [1, 'two']],
+        'set without args' => ["ScenarioNoCtor$suffix"],
+        'public constructor' => ["ScenarioPublicCtor$suffix"],
+        'not derived' => ['ArrayObject'],
+        'string' => "ScenarioStatement$suffix",
+        'no such class' => ['NoSuchClass'],
+        'args not array' => ["ScenarioStatement$suffix", 5],
+    ] as $name => $value) {
+        $try("statement class $name", static function () use ($db, $value, $statementClass, $short) {
+            try {
+                $set = $db->setAttribute(\PDO::ATTR_STATEMENT_CLASS, $value);
+            } catch (\TypeError $e) {
+                return ['TypeError', $short($e->getMessage())];
+            }
+            $st = $db->prepare('select 1 as a from rdb$database');
+            $st->execute();
+            return [$set, $statementClass(null), $short(preg_replace('/[0-9a-f]{32}$/', '', get_class($st))), $st->args ?? null,
+                $st->queryString, $st->fetchAll(\PDO::FETCH_ASSOC), $db->query('select 2 as b from rdb$database')->fetchColumn()];
+        });
+    }
+    $try('statement class prepare option', static function () use ($db, $suffix) {
+        $db->setAttribute(\PDO::ATTR_STATEMENT_CLASS, ['PDOStatement']);
+        $st = $db->prepare('select 1 from rdb$database', [\PDO::ATTR_STATEMENT_CLASS => ["ScenarioStatement$suffix", ['opt']]]);
+        return [$st->args, get_class($db->prepare('select 1 from rdb$database')) === get_class($db->query('select 1 from rdb$database'))];
+    });
+    $out['statement class back to default'] = [$db->setAttribute(\PDO::ATTR_STATEMENT_CLASS, ['PDOStatement']), $statementClass(null)];
+    $try('statement class in constructor', static fn () => $connect([\PDO::ATTR_STATEMENT_CLASS => ["ScenarioStatement$suffix", ['c']]])
+        ->query('select 1 from rdb$database')->args);
+
     if ($serverMajor >= 4) {
         $db->exec('create table f4 (id integer, i128 int128, n38 numeric(38,4), df decfloat(34), df16 decfloat(16), tstz timestamp with time zone, ttz time with time zone)');
         $st = $db->prepare('insert into f4 values (?,?,?,?,?,?,?)');

@@ -33,11 +33,15 @@ class PDOStatement extends \PDOStatement
     /** @var array<int,string> column index => 'f' float, 'd' date, 't' time, 's' timestamp, 'i' int/bool to stringify */
     private array $convert = [];
     private ?array $settings = null;
+    /** the one object fetch(PDO::FETCH_LAZY) refills */
+    private ?PDORow $lazyRow = null;
 
-    /** @internal use PDO::prepare() */
-    public function __construct(PDO $pdo, Statement $st, string $query, array $names)
+    /**
+     * Statements are made by PDO::prepare() and PDO::query(). The constructor is private so that a
+     * class given in PDO::ATTR_STATEMENT_CLASS can declare its own, non-public, one, as PDO requires.
+     */
+    private function __construct()
     {
-        $this->init($pdo, $st, $query, $names);
     }
 
     /** @internal */
@@ -270,6 +274,10 @@ class PDOStatement extends \PDOStatement
         if ($this->convert) {
             $this->convertRow($row);
         }
+        if ($this->lazyRow !== null) {
+            // as in PDO, a row handed out by FETCH_LAZY shows the statement's current row
+            PDORow::fill($this->lazyRow, $this->queryString, $this->colNames, $row);
+        }
         return $row;
     }
 
@@ -353,6 +361,12 @@ class PDOStatement extends \PDOStatement
         } else {
             $args = [];
         }
+        // PHP 8.5 and later refuse these flags with other modes; 8.4 and older ignore them
+        if (PHP_VERSION_ID >= 80500 && $mode & (\PDO::FETCH_CLASSTYPE | \PDO::FETCH_PROPS_LATE | \PDO::FETCH_SERIALIZE)
+            && ($mode & 0xFFFF) !== \PDO::FETCH_CLASS) {
+            throw new \ValueError('PDOStatement::fetch(): Argument #1 ($mode) cannot use PDO::FETCH_CLASSTYPE, PDO::FETCH_PROPS_LATE, '
+                . 'or PDO::FETCH_SERIALIZE fetch flags with a fetch mode other than PDO::FETCH_CLASS');
+        }
         if ($this->boundColumns) {
             $this->assignBound($row);
         }
@@ -435,6 +449,8 @@ class PDOStatement extends \PDOStatement
                 return $this->makeObject($class, $args[1] ?? [], array_combine($names, $row), (bool) ($flags & \PDO::FETCH_PROPS_LATE));
             case \PDO::FETCH_FUNC:
                 return ($args[0])(...$row);
+            case \PDO::FETCH_LAZY:
+                return $this->lazyRow = PDORow::fill($this->lazyRow, $this->queryString, $this->colNames, $row);
         }
         throw new \ValueError('PDOStatement::fetch(): Argument #1 ($mode) must be a bitmask of PDO::FETCH_* constants this driver implements');
     }
@@ -476,6 +492,11 @@ class PDOStatement extends \PDOStatement
             if (!$args) {
                 $args = $this->fetchArgs;
             }
+        }
+        if (($mode & 0xFFFF) === \PDO::FETCH_LAZY) {
+            throw new \ValueError(PHP_VERSION_ID >= 80500
+                ? 'PDOStatement::fetchAll(): Argument #1 ($mode) PDO::FETCH_LAZY cannot be used with PDOStatement::fetchAll()'
+                : 'PDOStatement::fetchAll(): Argument #1 ($mode) cannot be PDO::FETCH_LAZY in PDOStatement::fetchAll()');
         }
         try {
             $rows = $this->st->fetchAll();

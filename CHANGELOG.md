@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **`PDO::FETCH_LAZY`**: `fetch()` returns a `FirebirdPure\PDORow`, which behaves as PDO's `PDORow` in the comparison with
+  `pdo_firebird`: columns by name (`$row->NAME`, `$row['NAME']`) and by position (`$row[0]`), `queryString`, read-only, one
+  object per statement that each fetch refills, refused by `fetchAll()`. It is not an instance of PDO's `PDORow`, which is
+  final.
+- **`ATTR_STATEMENT_CLASS`** is now tested against `pdo_firebird`, and fixed: a statement class could not declare a
+  protected constructor, which PDO requires, because `FirebirdPure\PDOStatement` had a public one. Values are checked as PDO
+  checks them, with its messages; the attribute is also taken as an option of `prepare()`.
+- On PHP 8.5 and later, `fetch()` refuses `FETCH_PROPS_LATE`, `FETCH_CLASSTYPE` and `FETCH_SERIALIZE` with a mode other
+  than `FETCH_CLASS`, as PDO does there.
 - Tested: batches and `ARRAY` columns in 26 connection character sets (the multi-byte sets, `WIN1250` to `WIN1258`,
   `ISO8859_*`, `KOI8R`, `DOS850`, `DOS866`, `TIS620`, `NONE`), against Firebird 2.5 to 6. Text written through a batch or as
   array elements comes back through UTF8 as it was stored; `CHAR` elements are padded as `CHAR` columns are. No fix was

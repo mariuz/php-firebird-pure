@@ -224,19 +224,55 @@ class PDO extends \PDO
         } catch (FirebirdException $e) {
             return $this->raise($e);
         }
-        $class = $this->statementClass[0] ?? PDOStatement::class;
-        if ($class !== PDOStatement::class) {
-            /** @var PDOStatement $stmt */
-            $stmt = (new \ReflectionClass($class))->newInstanceWithoutConstructor();
-            $stmt->init($this, $st, $query, $names);
-            if (method_exists($stmt, '__construct') && (new \ReflectionMethod($stmt, '__construct'))->getDeclaringClass()->getName() !== PDOStatement::class) {
-                $ctor = new \ReflectionMethod($stmt, '__construct');
-                $ctor->setAccessible(true);
-                $ctor->invokeArgs($stmt, $this->statementClass[1] ?? []);
-            }
-            return $stmt;
+        [$class, $args] = \array_key_exists(\PDO::ATTR_STATEMENT_CLASS, $options)
+            ? self::statementClass($options[\PDO::ATTR_STATEMENT_CLASS]) ?? [PDOStatement::class, []]
+            : $this->statementClass ?? [PDOStatement::class, []];
+        $ref = new \ReflectionClass($class);
+        /** @var PDOStatement $stmt */
+        $stmt = $ref->newInstanceWithoutConstructor();
+        $stmt->init($this, $st, $query, $names);
+        $ctor = $ref->getConstructor();
+        if ($ctor !== null && $ctor->getDeclaringClass()->getName() !== PDOStatement::class) {
+            $ctor->invokeArgs($stmt, $args ?? []);
         }
-        return new PDOStatement($this, $st, $query, $names);
+        return $stmt;
+    }
+
+    /**
+     * Checks a value of PDO::ATTR_STATEMENT_CLASS as PDO does, with the same messages.
+     * [\PDOStatement::class] or [PDOStatement::class] means the default class (returns null).
+     *
+     * @return array{0:class-string<PDOStatement>,1:?array}|null
+     */
+    private static function statementClass(mixed $value): ?array
+    {
+        // PHP 8.5 and later put the method and argument in front of the messages
+        $arg = PHP_VERSION_ID >= 80500 ? 'PDO::setAttribute(): Argument #2 ($value) ' : '';
+        $what = $arg . 'PDO::ATTR_STATEMENT_CLASS ';
+        if (!\is_array($value)) {
+            throw new \TypeError($what . 'value must be of type array, ' . get_debug_type($value) . ' given');
+        }
+        $class = $value[0] ?? null;
+        if (!\is_string($class) || !class_exists($class)) {
+            throw new \TypeError($what . 'class must be a valid class');
+        }
+        $class = ltrim($class, '\\');
+        if (strcasecmp($class, \PDOStatement::class) === 0 || strcasecmp($class, PDOStatement::class) === 0) {
+            return null;
+        }
+        if (!is_subclass_of($class, PDOStatement::class)) {
+            // a class written for PDO's own drivers extends \PDOStatement; here it has to extend this library's
+            throw new \TypeError($what . 'class must be derived from ' . PDOStatement::class);
+        }
+        $ctor = (new \ReflectionClass($class))->getConstructor();
+        if ($ctor !== null && $ctor->isPublic()) {
+            throw new \TypeError($arg . 'User-supplied statement class cannot have a public constructor');
+        }
+        $args = $value[1] ?? null;
+        if ($args !== null && !\is_array($args)) {
+            throw new \TypeError($what . 'constructor_args must be of type ?array, ' . get_debug_type($args) . ' given');
+        }
+        return [$class, $args];
     }
 
     public function query(string $query, ?int $fetchMode = null, mixed ...$fetchModeArgs): \PDOStatement|false
@@ -360,10 +396,7 @@ class PDO extends \PDO
                 $this->fetchTableNames = (bool) $value;
                 return true;
             case \PDO::ATTR_STATEMENT_CLASS:
-                if (!\is_array($value) || !isset($value[0]) || !is_a($value[0], PDOStatement::class, true)) {
-                    throw new \TypeError('PDO::ATTR_STATEMENT_CLASS value must be an array [class extending ' . PDOStatement::class . ', constructor arguments]');
-                }
-                $this->statementClass = [$value[0], $value[1] ?? []];
+                $this->statementClass = self::statementClass($value);
                 return true;
             case \PDO::ATTR_AUTOCOMMIT:
                 $value = (bool) $value;
@@ -444,7 +477,8 @@ class PDO extends \PDO
             case \PDO::ATTR_PERSISTENT:
                 return false;
             case \PDO::ATTR_STATEMENT_CLASS:
-                return $this->statementClass ?? [PDOStatement::class];
+                return $this->statementClass === null ? [PDOStatement::class]
+                    : ($this->statementClass[1] === null ? [$this->statementClass[0]] : $this->statementClass);
             case \PDO::ATTR_CONNECTION_STATUS:
                 return $this->conn !== null && $this->conn->isOpen() && $this->conn->ping();
             case \PDO::ATTR_CLIENT_VERSION:
