@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 (24 December 2026)
 
 - **32-bit PHP**: the library runs there, and the whole suite passes with PHP 8.4 for i386 against Firebird 5.0.4, the
   comparisons with `pdo_firebird` and php-firebird included. As in those extensions, `BIGINT` values come back as
