@@ -82,10 +82,19 @@ final class Pool
         }
     }
 
-    /** How many connections are kept. */
-    public static function count(): int
+    /** How many connections are kept, of one kind ('pdo', 'ibase') or of all. */
+    public static function count(?string $kind = null): int
     {
-        return \count(self::$connections);
+        if ($kind === null) {
+            return \count(self::$connections);
+        }
+        $n = 0;
+        foreach (self::$connections as $key => $conn) {
+            if (str_starts_with($key, $kind . ':')) {
+                ++$n;
+            }
+        }
+        return $n;
     }
 
     /** Close every kept connection; the server rolls back what is still open on them. */

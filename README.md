@@ -12,7 +12,7 @@ It has three faces:
 | ibase style | `php-firebird` (the `interbase` extension) | `ibase_*()` and `fbird_*()` functions, defined only when the extension is not loaded; the same functions as `firebird_*()`, always defined |
 | Low level | — | `FirebirdPure\Connection`, `FirebirdPure\Statement` |
 
-Status: version 0.4.1, new code. It passes its tests against Firebird 2.5, 3.0, 4.0, 5.0 and a
+Status: version 0.5.0, new code. It passes its tests against Firebird 2.5, 3.0, 4.0, 5.0 and a
 6.0 snapshot, and it has not been used in production by anyone. Read
 [What is not implemented](#what-is-not-implemented) and [What was not tested](#what-was-not-tested)
 before relying on it.
@@ -188,8 +188,8 @@ differences listed below. Implemented and compared:
   `ibase_trans(IBASE_WAIT | IBASE_LOCK_TIMEOUT, 5, $link)`. The flags of `ibase_trans()` make the same parameter buffer as
   there: a flag left out leaves that setting to the server.
 - All functions of php-firebird 6.1.1 exist.
-- The `ibase.*` php.ini settings work as in php-firebird, compared with it (`tests/scenarios/ibase_ini.php` and
-  `ibase_ini_more.php`):
+- The `ibase.*` php.ini settings work as in php-firebird, compared with it (`tests/scenarios/ibase_ini.php`,
+  `ibase_ini_more.php` and `ibase_persistent_ini.php`):
   - `default_db`, `default_user`, `default_password`, `default_charset`: for `ibase_connect()` without them, or with an
     empty string.
   - `dateformat`, `timeformat`, `timestampformat`, `timeformat_tz`, `timestampformat_tz`: PHP `date()` patterns, for
@@ -201,14 +201,14 @@ differences listed below. Implemented and compared:
     `ibase_execute()` return the number of changed rows; without it, a handle for every statement,
     `ibase_affected_rows()` returns `false` and `ibase_query_affected_rows()` reads the count.
   - `warnings`: flag 1 gives the notice "Implicitly closing an open cursor".
-  - `max_links`.
+  - `max_links`, `max_persistent`, `allow_persistent` and `reuse_connections`, as in php-firebird: see
+    [Persistent connections](#persistent-connections).
 
   PHP hides the settings of an extension it has not loaded from `ini_get()`, so they are read with `get_cfg_var()`: set
   them in php.ini or with `-d`, not with `ini_set()`. The formats can also be changed at run time in
   `FirebirdPure\Ibase\Runtime::$dateFormat`, `$timeFormat`, `$timestampFormat`, `$timeTzFormat` and `$timestampTzFormat`.
   "The system's time zone" is what the C library's `mktime()` would use: `TZ`, else `/etc/localtime` or `/etc/timezone`;
-  on Windows, where none of these is read, PHP's default zone is taken instead. Not read: `allow_persistent`,
-  `max_persistent` and `reuse_connections`: `ibase_pconnect()` always keeps its connection, with no limit.
+  on Windows, where none of these is read, PHP's default zone is taken instead.
 - `ibase_get_client_version()` and its two companions return the version of this library, since there is no client library.
 
 ## Low-level API
@@ -491,10 +491,22 @@ worker modes such as FrankenPHP, RoadRunner or Swoole, and long-running scripts.
   is destroyed, and `ibase_close()` commits the default transaction and rolls back the others.
 - The connection's own settings carry over to the next user: statement and idle timeouts, and context variables, for
   example.
-- `Pool::count()` tells how many are kept, `Pool::closeAll()` closes them all.
+- `Pool::count()` tells how many are kept (`Pool::count('ibase')`, `Pool::count('pdo')`), `Pool::closeAll()` closes them
+  all.
+
+The php.ini settings of php-firebird apply to `ibase_pconnect()` and `ibase_connect()` as they do there (PDO has none):
+
+- `ibase.allow_persistent=0`: `ibase_pconnect()` is `ibase_connect()`.
+- `ibase.max_persistent`: once that many connections are kept, `ibase_pconnect()` opens a link that is not kept, and a
+  later `ibase_pconnect()` does not take that link but opens another.
+- `ibase.max_links`: the kept connections count as links, whether a link uses them or not, so with `max_links=1` and one
+  kept connection no other link can be opened.
+- `ibase.reuse_connections=0`: every call opens a new connection, even with the same arguments, and none is kept.
 
 Tested in one process, in `tests/scenarios/persistent.php`: the results equal those of `pdo_firebird` and php-firebird,
-except that two persistent PDO objects open at once each keep their own transaction here.
+except that two persistent PDO objects open at once each keep their own transaction here. The settings are compared with
+php-firebird 6.1.1 in `tests/scenarios/ibase_persistent_ini.php`, under eight combinations: the same server connection
+at every step, and the same warnings.
 
 ## What is not implemented
 
@@ -538,10 +550,11 @@ The image has PHP with `pdo_firebird` and php-firebird 6.1.1, so the comparison 
 extensions those tests are skipped and the rest still runs. Against another server set `FB_HOST`, `FB_PORT`,
 `FB_USER`, `FB_PASSWORD` and `FB_DIR` (a directory on the server where databases may be created).
 
-Result on 22 December 2026, version 0.4.1: the 173 tests pass with PHP 8.6.1 against Firebird 3.0.14, 4.0.7, 5.0.4 and
-6.0.0.2610, and with PHP 8.1.34 against Firebird 5.0.4. Against Firebird 2.5.9 (`docker/up.sh 25`, then `FB_HOST=fbpure-fb25
+Result on 24 December 2026, version 0.5.0: the 238 tests pass with PHP 8.6.1 against Firebird 3.0.14, 4.0.7, 5.0.4 and
+6.0.0.2611, with PHP 8.3 against Firebird 5.0.4, and with PHP 8.1.34 against Firebird 5.0.4 (220 tests there: PHPUnit on PHP
+8.1 counts fewer). Against Firebird 2.5.9 (`docker/up.sh 25`, then `FB_HOST=fbpure-fb25
 FB_DIR=/firebird/data FB_AUTH_PLUGIN=Legacy_Auth`) they pass with PHP 8.6.1, the comparisons with `pdo_firebird` and
-php-firebird included; 66 are skipped there, nearly all for what Firebird 2.5 does not have (protocols 13 and later, Srp,
+php-firebird included; 92 are skipped there, nearly all for what Firebird 2.5 does not have (protocols 13 and later, Srp,
 batches, timeouts, compression), and one for the event connection described in [Firebird 2.5](#firebird-25). Two tests
 need servers of their own and are skipped without them: `LegacyAuthTest` one with Legacy_Auth switched on, named by
 `FB_LEGACY_HOST`, and `CryptKeyTest` one with Firebird's example encryption plugins, named by `FB_CRYPT_HOST`; the tests say

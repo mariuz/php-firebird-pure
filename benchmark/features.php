@@ -45,8 +45,8 @@ $features = [
     // ---------------------------------------------------------------- APIs
     ['area' => 'PHP APIs', 'feature' => 'PDO style (FirebirdPure\\PDO), compared with pdo_firebird', 'status' => 'yes', 'note' => '133 checks equal'],
     ['area' => 'PHP APIs', 'feature' => 'PDO::FETCH_LAZY, ATTR_STATEMENT_CLASS', 'status' => 'yes', 'note' => 'compared with pdo_firebird; the row class is FirebirdPure\\PDORow'],
-    ['area' => 'PHP APIs', 'feature' => 'Persistent connections', 'status' => 'yes', 'note' => 'PDO ATTR_PERSISTENT and ibase_pconnect, compared with pdo_firebird and php-firebird; kept for the life of the PHP process'],
-    ['area' => 'PHP APIs', 'feature' => 'ibase_* / fbird_* functions, compared with php-firebird', 'status' => 'yes', 'note' => 'all functions and ibase.* settings but allow_persistent, max_persistent and reuse_connections; handles are objects'],
+    ['area' => 'PHP APIs', 'feature' => 'Persistent connections', 'status' => 'yes', 'note' => 'PDO ATTR_PERSISTENT and ibase_pconnect with the ibase.*_persistent settings, compared with pdo_firebird and php-firebird; kept for the life of the PHP process'],
+    ['area' => 'PHP APIs', 'feature' => 'ibase_* / fbird_* functions, compared with php-firebird', 'status' => 'yes', 'note' => 'all functions and ibase.* settings; handles are objects'],
     ['area' => 'PHP APIs', 'feature' => 'firebird_* functions, usable next to php-firebird', 'status' => 'yes', 'note' => 'same functions as ibase_*; tested side by side with the extension'],
     ['area' => 'PHP APIs', 'feature' => 'Low-level Connection and Statement classes', 'status' => 'yes'],
     ['area' => 'PHP APIs', 'feature' => 'PHP 8.1 to 8.6, 64-bit', 'status' => 'yes', 'note' => 'tested on Linux only'],

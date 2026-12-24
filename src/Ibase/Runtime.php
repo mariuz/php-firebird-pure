@@ -20,7 +20,7 @@ use FirebirdPure\Statement;
  */
 final class Runtime
 {
-    public const VERSION = '0.4.1';
+    public const VERSION = '0.5.0';
 
     /**
      * PHP date() patterns, as the ibase.dateformat / timeformat / timestampformat settings of php-firebird 6.1.1: for
@@ -42,6 +42,8 @@ final class Runtime
 
     /** @var array<string,Link> */
     private static array $links = [];
+    /** @var \WeakMap<Link,true>|null every link opened without persistence, for ibase.max_links */
+    private static ?\WeakMap $normalLinks = null;
     private static ?Link $default = null;
     private static string|false $errmsg = false;
     private static int|false $errcode = false;
@@ -223,16 +225,14 @@ final class Runtime
             return self::fail($fn, new \InvalidArgumentException('No database given'));
         }
         $key = implode("\0", [$database, $username, $password, strtoupper($charset), (string) $role]);
-        $link = self::$links[$key] ?? null;
-        if ($link !== null && $link->isOpen()) {
+        // ibase.reuse_connections=0: every call opens a new connection, and none is kept;
+        // ibase.allow_persistent=0: ibase_pconnect() is ibase_connect()
+        $reuse = self::iniInt('ibase.reuse_connections', 1) !== 0;
+        $persistent = $reuse && $fn === 'ibase_pconnect' && self::iniInt('ibase.allow_persistent', 1) !== 0;
+        $link = $reuse ? self::$links[$key] ?? null : null;
+        // as in php-firebird, ibase_pconnect() takes an open link with the same arguments only if it is persistent
+        if ($link !== null && $link->isOpen() && ($link->persistent || !$persistent)) {
             return self::$default = $link;
-        }
-        $max = (int) (self::ini('ibase.max_links') ?? -1);
-        if ($max !== -1) {
-            $open = \count(array_filter(self::$links, static fn (Link $l): bool => $l->isOpen()));
-            if ($open >= $max) {
-                return self::fail($fn, new \RuntimeException("Too many open links ($open)"));
-            }
         }
         $options = Dsn::parseDatabase($database) + [
             'user' => $username,
@@ -242,17 +242,57 @@ final class Runtime
         ] + self::$connectionOptions;
         try {
             // as in php-firebird, ibase_connect() too takes a persistent connection that ibase_close() left open
-            $conn = Pool::find('ibase', $options);
-            $persistent = $conn !== null || $fn === 'ibase_pconnect';
-            $conn ??= $persistent
-                ? Pool::get('ibase', $options, static fn (): Connection => new Connection($options))
-                : new Connection($options);
+            $conn = $reuse ? Pool::find('ibase', $options) : null;
+            if ($conn !== null) {
+                $persistent = true;
+            } else {
+                // as in php-firebird, kept connections count as links, closed or not
+                $max = self::iniInt('ibase.max_links', -1);
+                $open = self::openLinks() + Pool::count('ibase');
+                if ($max !== -1 && $open >= $max) {
+                    return self::fail($fn, new \RuntimeException("Too many open links ($open)"));
+                }
+                // past ibase.max_persistent, ibase_pconnect() opens a link that is not kept
+                $maxKept = self::iniInt('ibase.max_persistent', -1);
+                if ($persistent && $maxKept !== -1 && Pool::count('ibase') >= $maxKept) {
+                    $persistent = false;
+                }
+                $conn = $persistent
+                    ? Pool::get('ibase', $options, static fn (): Connection => new Connection($options))
+                    : new Connection($options);
+            }
         } catch (\Throwable $e) {
             return self::fail($fn, $e);
         }
         $link = new Link($conn, $key, $persistent);
-        self::$links[$key] = $link;
+        if (!$persistent) {
+            self::$normalLinks ??= new \WeakMap();
+            self::$normalLinks[$link] = true;
+        }
+        if ($reuse) {
+            self::$links[$key] = $link;
+        }
         return self::$default = $link;
+    }
+
+    /** Drop a closed link from the links that later calls with the same arguments take. */
+    private static function forgetLink(Link $link): void
+    {
+        if ((self::$links[$link->key] ?? null) === $link) {
+            unset(self::$links[$link->key]);
+        }
+    }
+
+    /** How many links opened without persistence are still open. */
+    private static function openLinks(): int
+    {
+        $n = 0;
+        foreach (self::$normalLinks ?? [] as $link => $_) {
+            if ($link->isOpen()) {
+                ++$n;
+            }
+        }
+        return $n;
     }
 
     private static function link(mixed $link = null): Link
@@ -303,7 +343,7 @@ final class Runtime
         } catch (\Throwable $e) {
             return self::fail('ibase_close', $e);
         } finally {
-            unset(self::$links[$link->key]);
+            self::forgetLink($link);
         }
         return true;
     }
@@ -319,7 +359,7 @@ final class Runtime
         } catch (\Throwable $e) {
             return self::fail('ibase_drop_db', $e);
         } finally {
-            unset(self::$links[$link->key]);
+            self::forgetLink($link);
         }
         return true;
     }

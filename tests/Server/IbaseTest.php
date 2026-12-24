@@ -374,6 +374,77 @@ final class IbaseTest extends TestCase
         }
     }
 
+    /**
+     * The persistent-link settings, and the server connection each step of tests/scenarios/ibase_persistent_ini.php
+     * gets, as php-firebird 6.1.1 gives them: connections are named A, B, ... in the order they appear.
+     */
+    private const PERSISTENT_INI = [
+        'default' => [[], 'A A A A A B B C C D E F'],
+        'not allowed' => [['allow_persistent' => '0'], 'A A A B C D E F F G H I'],
+        'one kept' => [['max_persistent' => '1'], 'A A A A A B C D D E F G'],
+        'none kept' => [['max_persistent' => '0'], 'A B B C D E F G G H I J'],
+        'one link' => [['max_links' => '1'], 'A A A A A false false false false false false false'],
+        'two links' => [['max_links' => '2'], 'A A A A A B B false false false false false'],
+        'three links, one kept' => [['max_links' => '3', 'max_persistent' => '1'], 'A A A A A B C D D E false false'],
+        'no reuse' => [['reuse_connections' => '0'], 'A B C D E F G H I J K L'],
+    ];
+
+    /** @return array<string,mixed> the output of tests/scenarios/ibase_persistent_ini.php with a profile of PERSISTENT_INI */
+    private function persistentIniScenario(bool $withExtension, string $profile): array
+    {
+        $php = escapeshellarg(PHP_BINARY);
+        if (!$withExtension && \extension_loaded('interbase')) {
+            $php .= ' -n';
+            foreach (['gmp', 'bcmath', 'openssl'] as $ext) {
+                if (\extension_loaded($ext) && is_file(\ini_get('extension_dir') . "/$ext." . PHP_SHLIB_SUFFIX)) {
+                    $php .= ' -d extension=' . $ext;
+                }
+            }
+        }
+        foreach (self::PERSISTENT_INI[$profile][0] as $name => $value) {
+            $php .= ' -d ' . escapeshellarg("ibase.$name=$value");
+        }
+        $db = Server::createDatabase('ibini3');
+        try {
+            $text = (string) shell_exec($php . ' ' . escapeshellarg(\dirname(__DIR__) . '/scenarios/ibase_persistent_ini.php') . ' '
+                . escapeshellarg(Server::name($db)) . ' ' . escapeshellarg(Server::user()) . ' ' . escapeshellarg(Server::password())
+                . ' 2>&1');
+        } finally {
+            Server::dropDatabase($db);
+        }
+        $out = json_decode($text, true);
+        self::assertIsArray($out, "The scenario did not finish ($profile):\n" . substr($text, 0, 3000));
+        self::assertSame($withExtension ? 'extension' : 'pure', $out['implementation']);
+        return $out;
+    }
+
+    /** allow_persistent, max_persistent, max_links and reuse_connections */
+    public function testPersistentIniSettings(): void
+    {
+        if (\extension_loaded('interbase') && !\function_exists('shell_exec')) {
+            self::markTestSkipped('Needs shell_exec to run without the interbase extension');
+        }
+        foreach (self::PERSISTENT_INI as $profile => [, $expected]) {
+            $out = $this->persistentIniScenario(false, $profile);
+            $steps = \array_slice($out, 1);
+            self::assertSame($expected, implode(' ', array_column($steps, 0)), $profile);
+            foreach ($steps as $step => [$conn, $warnings]) {
+                if ($conn !== 'false') {
+                    self::assertSame([], $warnings, "$profile, $step");
+                    continue;
+                }
+                $max = self::PERSISTENT_INI[$profile][0]['max_links'];
+                $fn = str_contains($step, 'pconnect') ? 'ibase_pconnect' : 'ibase_connect';
+                self::assertSame(["$fn(): Too many open links ($max)"], $warnings, "$profile, $step");
+            }
+            if (\extension_loaded('interbase')) {
+                $ext = $this->persistentIniScenario(true, $profile);
+                unset($ext['implementation'], $out['implementation']);
+                self::assertSame($ext, $out, $profile);
+            }
+        }
+    }
+
     /** default_trans_params, default_lock_timeout, the *_tz formats, legacy_flags and warnings */
     public function testMoreIniSettings(): void
     {

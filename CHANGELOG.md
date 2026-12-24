@@ -1,7 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 (24 December 2026)
 
+- **The persistent-link settings** of php-firebird: `ibase.allow_persistent`, `max_persistent` and `reuse_connections`
+  are read, and `max_links` counts the kept connections, closed or not, as there. Past `max_persistent`,
+  `ibase_pconnect()` opens a link that is not kept; with `reuse_connections=0` every call opens a new connection.
+  Compared with php-firebird 6.1.1 under eight combinations: the same server connection at every step, and the same
+  warnings. All `ibase.*` settings are now read.
+- `FirebirdPure\Pool::count()` takes a kind, `'ibase'` or `'pdo'`.
 - **Persistent connections**: PDO with `ATTR_PERSISTENT` and `ibase_pconnect()` keep their connection open in the new
   `FirebirdPure\Pool` for the rest of the PHP process, and hand it to the next caller with the same database, user,
   password and options if it still answers a ping. As in PDO, a transaction a persistent PDO left open is rolled back when
