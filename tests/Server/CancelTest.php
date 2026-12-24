@@ -190,6 +190,9 @@ final class CancelTest extends TestCase
         if (!\function_exists('pcntl_async_signals')) {
             self::markTestSkipped('Needs ext-pcntl');
         }
+        if (Server::maxProtocol() < 12) {
+            self::markTestSkipped('Protocols 10 and 11 have no cancel');
+        }
         $c = new Connection(Server::options(self::$db, $options));
         $tr = $c->startTransaction();
         pcntl_async_signals(true);

@@ -46,6 +46,11 @@ final class Server
     /** @return array<string,mixed> options for FirebirdPure\Connection */
     public static function options(string $database, array $extra = []): array
     {
+        // FB_MAX_PROTOCOL: run the tests over an older protocol, such as 10 or 11 (Firebird 2.0 and 2.1) against Firebird 2.5
+        $max = getenv('FB_MAX_PROTOCOL');
+        if ($max !== false && $max !== '' && !isset($extra['maxProtocol'])) {
+            $extra['maxProtocol'] = min((int) $max, 20);
+        }
         return $extra + self::auth() + [
             'host' => self::host(),
             'port' => self::port(),
@@ -100,6 +105,13 @@ final class Server
     public static function int64(int $v): int|string
     {
         return PHP_INT_SIZE === 8 ? $v : (string) $v;
+    }
+
+    /** Highest protocol the tests offer: FB_MAX_PROTOCOL, or 20 */
+    public static function maxProtocol(): int
+    {
+        $max = getenv('FB_MAX_PROTOCOL');
+        return $max !== false && $max !== '' ? min((int) $max, 20) : 20;
     }
 
     public static function major(): int

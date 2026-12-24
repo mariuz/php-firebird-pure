@@ -29,7 +29,7 @@ final class ConnectionTest extends TestCase
         $c = new Connection(Server::options(self::$db));
         self::assertTrue($c->isOpen());
         self::assertSame(Server::major(), Server::majorOf($c->serverVersion()));
-        self::assertGreaterThanOrEqual(Server::major() >= 3 ? 13 : 12, $c->protocol);
+        self::assertGreaterThanOrEqual(min(Server::major() >= 3 ? 13 : 12, Server::maxProtocol()), $c->protocol);
         self::assertContains($c->authPlugin, Server::major() >= 3 ? ['Srp256', 'Srp'] : ['Legacy_Auth']);
         self::assertTrue($c->ping());
         $tr = $c->startTransaction();
@@ -143,6 +143,45 @@ final class ConnectionTest extends TestCase
     }
 
     /** Firebird 2.5 knows only Legacy_Auth, which is never offered unless named. */
+    /**
+     * Protocols 10 and 11, those of Firebird 2.0 and 2.1, which Firebird 2.5 still accepts. 10 has no lazy send, so
+     * prepare and the first read of a BLOB each take a round trip of their own; neither has cancel.
+     */
+    public function testOldProtocols(): void
+    {
+        if (Server::major() >= 3) {
+            self::markTestSkipped('Only for Firebird 2.5');
+        }
+        foreach ([10 => false, 11 => true] as $version => $lazy) {
+            $c = new Connection(Server::options(self::$db, ['maxProtocol' => $version]));
+            self::assertSame([$version, $lazy, 'Legacy_Auth'], [$c->protocol, $c->lazySend, $c->authPlugin]);
+            $tr = $c->startTransaction();
+            $blob = $c->writeBlob($tr, str_repeat('x', 100000));
+            self::assertSame(100000, \strlen($c->readBlob($tr, $blob)));
+            $st = $c->prepare($tr, 'select cast(? as integer) + 1 as n from rdb$database where 1 = ?');
+            $st->execute($tr, [41, 1]);
+            self::assertSame([[42]], $st->fetchAll());
+            $st->execute($tr, [41, 2]);
+            self::assertSame([], $st->fetchAll());
+            $st->free();
+            try {
+                $c->prepare($tr, 'select nothing from nowhere');
+                self::fail('no exception');
+            } catch (FirebirdException $e) {
+                self::assertSame(-204, $e->sqlCode);
+            }
+            try {
+                $c->cancel();
+                self::fail('no exception');
+            } catch (FirebirdException $e) {
+                self::assertSame([335544378], $e->gdsCodes);
+            }
+            $c->commit($tr);
+            self::assertTrue($c->ping());
+            $c->close();
+        }
+    }
+
     public function testFirebird25NeedsLegacyAuth(): void
     {
         if (Server::major() >= 3) {
@@ -156,7 +195,7 @@ final class ConnectionTest extends TestCase
             self::assertStringContainsString('Legacy_Auth', $e->getMessage());
         }
         $c = new Connection(Server::options(self::$db, ['authPlugin' => 'Srp256,Legacy_Auth']));
-        self::assertSame([12, 'Legacy_Auth', null, false], [$c->protocol, $c->authPlugin, $c->cryptPlugin, $c->compressed]);
+        self::assertSame([min(12, Server::maxProtocol()), 'Legacy_Auth', null, false], [$c->protocol, $c->authPlugin, $c->cryptPlugin, $c->compressed]);
         try {
             new Connection(Server::options(self::$db, ['authPlugin' => 'Legacy_Auth', 'wireCrypt' => 'required']));
             self::fail('no exception');

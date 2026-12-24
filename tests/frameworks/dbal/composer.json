@@ -1,0 +1,8 @@
+{
+    "description": "Doctrine DBAL on FirebirdPure\\PDO and on pdo_firebird, see ../run.sh",
+    "require": {
+        "doctrine/dbal": "4.6.0",
+        "satag/doctrine-firebird-driver": "4.8.0"
+    },
+    "config": {"platform-check": false}
+}

@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- **Laravel and Doctrine DBAL**: one scenario each (`tests/frameworks`), run on `pdo_firebird` and on
+  `FirebirdPure\PDO`, gives the same results on both: Laravel 11 with `harrygulliford/laravel-firebird` 3.3.0, and
+  DBAL 4.6 through its PDO layer with the platform of `satag/doctrine-firebird-driver` 4.8.0. The README shows how to
+  plug the class in, and what those packages do not do with either driver.
+- **Protocols 10 and 11** (Firebird 2.1, 2.0 and older): offered along with the newer ones; `maxProtocol` now goes down
+  to 10. Over protocol 10, which has no lazy send, preparing and opening a BLOB take a round trip each. Tested only against
+  Firebird 2.5, which still accepts both: the suite passes over each (`FB_MAX_PROTOCOL`).
+- `FirebirdPure\PDO::connect()`: PHP 8.4's factory now returns this class; inherited from `\PDO` it returned
+  `pdo_firebird`'s `Pdo\Firebird`.
+- Found on the way: `pdo_firebird` refuses a `bool` bound with `PDO::PARAM_BOOL` to a column that is not `BOOLEAN`
+  ("Binding arrays/objects is not supported"), which is how DBAL binds its boolean type there. This library stores 1 or 0.
+
 ## 0.6.0 (24 December 2026)
 
 - **32-bit PHP**: the library runs there, and the whole suite passes with PHP 8.4 for i386 against Firebird 5.0.4, the

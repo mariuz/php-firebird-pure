@@ -50,6 +50,15 @@ class PDO extends \PDO
     private ?array $statementClass = null;
 
     /**
+     * The factory of PHP 8.4. \PDO::connect() itself would hand a "firebird:" DSN to pdo_firebird and return its
+     * Pdo\Firebird; this one returns an object of this class (or of the subclass it is called on).
+     */
+    public static function connect(string $dsn, ?string $username = null, #[\SensitiveParameter] ?string $password = null, ?array $options = null): static
+    {
+        return new static($dsn, $username, $password, $options);
+    }
+
+    /**
      * @param string     $dsn      "firebird:dbname=host/port:path;charset=UTF8;role=NAME"
      * @param array|null $options  PDO attributes; also "wireCrypt", "timeout", "cryptPlugin", "authPlugin" by name
      */

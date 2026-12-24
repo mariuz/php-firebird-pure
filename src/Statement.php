@@ -163,18 +163,29 @@ final class Statement
         $n = \strlen($sql);
         $describe = $conn->protocol >= 20 ? self::DESCRIBE_6 : self::DESCRIBE;
         $items = "\x15" . "\x04" . $describe . "\x05" . $describe;
+        $allocate = pack('N2', self::OP_ALLOCATE_STATEMENT, $conn->dbHandle());
+        $handle = 0xFFFF;
+        if (!$conn->lazySend) {
+            // Firebird 2.0: one request at a time
+            $ch->write($allocate);
+            [$handle] = $conn->response();
+            $this->handle = $handle;
+            $allocate = '';
+        }
         // allocate and prepare travel together; 0xFFFF means "the statement just allocated"
-        $ch->write(pack('N2', self::OP_ALLOCATE_STATEMENT, $conn->dbHandle())
-            . pack('N5', self::OP_PREPARE_STATEMENT, $tr, 0xFFFF, 3, $n) . $sql . str_repeat("\0", (4 - $n) & 3)
+        $ch->write($allocate
+            . pack('N5', self::OP_PREPARE_STATEMENT, $tr, $handle, 3, $n) . $sql . str_repeat("\0", (4 - $n) & 3)
             . pack('N', \strlen($items)) . $items . str_repeat("\0", (4 - \strlen($items)) & 3)
             . pack('N', $conn->bufferSize())
             // protocol 20: prepare flags, an XDR short (four bytes)
             . ($conn->protocol >= 20 ? pack('N', $flags) : ''));
-        try {
-            [$this->handle] = $conn->response();
-        } catch (FirebirdException $e) {
-            $conn->lazy++;
-            throw $e;
+        if ($allocate !== '') {
+            try {
+                [$this->handle] = $conn->response();
+            } catch (FirebirdException $e) {
+                $conn->lazy++;
+                throw $e;
+            }
         }
         try {
             [, , $buf] = $conn->response();

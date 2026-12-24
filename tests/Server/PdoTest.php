@@ -38,6 +38,42 @@ final class PdoTest extends TestCase
         return $out;
     }
 
+    /** PHP 8.4's factory, which on \PDO would return pdo_firebird's Pdo\Firebird */
+    public function testConnect(): void
+    {
+        $db = PDO::connect($this->dsn(), Server::user(), Server::password(), Server::auth());
+        self::assertInstanceOf(PDO::class, $db);
+        self::assertSame('1', (string) $db->query('select 1 from rdb$database')->fetchColumn());
+    }
+
+    /**
+     * PARAM_BOOL into a column that is not BOOLEAN, as Doctrine DBAL does for its boolean type on Firebird 2.5:
+     * stored as 1 or 0. pdo_firebird refuses it with "Binding arrays/objects is not supported".
+     */
+    public function testBoolIntoSmallint(): void
+    {
+        $dsn = $this->dsn();
+        $db = new PDO($dsn, Server::user(), Server::password(), [\PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION] + Server::auth());
+        $db->exec('create table b (s smallint)');
+        $st = $db->prepare('insert into b values (?)');
+        foreach ([true, false] as $v) {
+            $st->bindValue(1, $v, \PDO::PARAM_BOOL);
+            $st->execute();
+        }
+        self::assertSame([1, 0], array_map('intval', $db->query('select s from b')->fetchAll(\PDO::FETCH_COLUMN)));
+        if (\extension_loaded('pdo_firebird') && PHP_VERSION_ID >= 80400) {
+            $ext = new \PDO($dsn, Server::user(), Server::password(), [\PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION]);
+            $st = $ext->prepare('insert into b values (?)');
+            $st->bindValue(1, true, \PDO::PARAM_BOOL);
+            try {
+                $st->execute();
+                self::fail('pdo_firebird takes it now: update the README');
+            } catch (\PDOException $e) {
+                self::assertStringContainsString('Binding arrays/objects is not supported', $e->getMessage());
+            }
+        }
+    }
+
     public function testBasics(): void
     {
         $db = new PDO($this->dsn(), Server::user(), Server::password(), [\PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION] + Server::auth());

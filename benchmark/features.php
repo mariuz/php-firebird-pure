@@ -17,7 +17,7 @@ $features = [
     // ---------------------------------------------------------------- servers and protocol
     ['area' => 'Servers and protocol', 'feature' => 'Firebird 3.0, 4.0, 5.0, 6.0 snapshot', 'status' => 'yes'],
     ['area' => 'Servers and protocol', 'feature' => 'Firebird 2.5 (protocol 12)', 'status' => 'yes', 'note' => 'Legacy_Auth must be named; no encryption or compression'],
-    ['area' => 'Servers and protocol', 'feature' => 'Firebird 2.1 and older', 'status' => 'no'],
+    ['area' => 'Servers and protocol', 'feature' => 'Protocols 10 and 11 (Firebird 2.0, 2.1)', 'status' => 'yes', 'note' => 'tested over Firebird 2.5 only, which still accepts them; no cancel'],
     ['area' => 'Servers and protocol', 'feature' => 'Protocol versions 13 to 20', 'status' => 'yes', 'note' => 'maxProtocol limits it'],
     ['area' => 'Servers and protocol', 'feature' => 'Srp256 and Srp authentication', 'status' => 'yes'],
     ['area' => 'Servers and protocol', 'feature' => 'Legacy_Auth authentication', 'status' => 'yes', 'note' => 'only when named; no wire encryption'],
@@ -50,6 +50,7 @@ $features = [
     ['area' => 'PHP APIs', 'feature' => 'firebird_* functions, usable next to php-firebird', 'status' => 'yes', 'note' => 'same functions as ibase_*; tested side by side with the extension'],
     ['area' => 'PHP APIs', 'feature' => 'Low-level Connection and Statement classes', 'status' => 'yes'],
     ['area' => 'PHP APIs', 'feature' => 'PHP 8.1 to 8.6, 64-bit', 'status' => 'yes', 'note' => 'tested on Linux only'],
+    ['area' => 'PHP APIs', 'feature' => 'Laravel (laravel-firebird) and Doctrine DBAL', 'status' => 'yes', 'note' => 'one scenario each, same results as on pdo_firebird'],
     ['area' => 'PHP APIs', 'feature' => '32-bit PHP', 'status' => 'yes', 'note' => 'BIGINT as decimal strings, as the extensions do there; tested with PHP 8.4 for i386'],
 ];
 

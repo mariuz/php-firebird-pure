@@ -1,0 +1,9 @@
+{
+    "description": "Laravel's database layer on FirebirdPure\\PDO and on pdo_firebird, see ../run.sh",
+    "require": {
+        "harrygulliford/laravel-firebird": "3.3.0",
+        "illuminate/database": "11.51.0",
+        "illuminate/pagination": "11.51.0"
+    },
+    "config": {"platform-check": false}
+}

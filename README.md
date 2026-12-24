@@ -103,6 +103,13 @@ value for value and type for type. That covers:
 - Exception messages have the form `SQLSTATE[23000] [-803] text`. The numbers and the text are equal to
   those of `pdo_firebird`; the generic sentence PDO adds after the SQLSTATE is not there.
 - `getColumnMeta()` returns the keys of `pdo_firebird` plus `native_type`, `table` and `flags`.
+- `ATTR_SERVER_VERSION` and `ATTR_SERVER_INFO` give the server's version, `LI-V5.0.4.1812 Firebird 5.0`. The `pdo_firebird`
+  of PHP 8.6 gives the three lines of fbclient's version report there, one of them about fbclient itself. Code that reads a
+  version number from it, as the DBAL platform of `satag/doctrine-firebird-driver` does, can decide differently.
+- A PHP `bool` bound with `PDO::PARAM_BOOL` to a column that is not `BOOLEAN` (a `SMALLINT`, say) is stored as 1 or 0.
+  `pdo_firebird` refuses it with "Binding arrays/objects is not supported".
+- `FirebirdPure\PDO::connect()`, the factory of PHP 8.4, returns an object of this class. On `\PDO` it would return
+  `pdo_firebird`'s `Pdo\Firebird`.
 - Message texts come from a table built into this library (Firebird 5.0.4 texts, plus codes that are new in
   Firebird 6). A server with newer or translated messages does not change them.
 - Extra connection options, given by name in the options array: `wireCrypt`, `cryptPlugin`, `authPlugin`,
@@ -436,7 +443,7 @@ Inserting 5,000 rows with 9 parameters was 3 to 6 times as fast as one execute p
 
 There is no batch method in the PDO and ibase APIs.
 
-The protocol version is the highest one both sides know; `maxProtocol` (12 to 20) limits it.
+The protocol version is the highest one both sides know; `maxProtocol` (10 to 20) limits it.
 
 ### Firebird 2.5
 
@@ -457,9 +464,20 @@ later; Firebird 2.5 ends without an error and leaves the transaction in limbo.
 Firebird 2.5 sends lengths above 32,767 bytes as negative numbers, so with protocol 12 the driver asks for BLOB segments and
 information in pieces of at most 32,767 bytes.
 
+### Protocols 10 and 11
+
+Protocol 11 is that of Firebird 2.1, and protocol 10 that of Firebird 2.0, 1.5, 1.0 and InterBase 6. The driver offers
+both, with the same Legacy_Auth login as protocol 12. Protocol 10 cannot send a request that names the object the request
+before it opens, so preparing a statement and opening a BLOB each cost one more round trip. Neither protocol has cancel:
+`cancel()` fails. The process id and name go to the server from protocol 11 on, since older servers do not know them.
+
+These versions are out of support, and no server older than Firebird 2.5 was tested. Firebird 2.5 still accepts both
+protocols: the whole suite passes over each against Firebird 2.5.9 (`FB_MAX_PROTOCOL=10` or `11`, see [Tests](#tests)).
+
 ## What is implemented in the protocol
 
-- Protocol versions 12 to 20 (Firebird 2.5 uses 12, 3.0 uses 15, 4.0 uses 17, 5.0.4 uses 19, the 6.0 snapshot uses 20).
+- Protocol versions 10 to 20 (Firebird 2.0 uses 10, 2.1 uses 11, 2.5 uses 12, 3.0 uses 15, 4.0 uses 17, 5.0.4 uses 19,
+  the 6.0 snapshot uses 20). See [Protocols 10 and 11](#protocols-10-and-11).
 - Authentication: Srp256, Srp and Legacy_Auth, including the server going on with another plugin of the list offered.
 - Wire encryption: ChaCha64, ChaCha (through OpenSSL) and Arc4.
 - Wire compression (zlib), alone and together with each encryption.
@@ -525,9 +543,61 @@ them there:
 Tested with PHP 8.4.29 for i386 against Firebird 5.0.4: the whole suite passes, the comparisons with `pdo_firebird` and
 php-firebird included (`docker/Dockerfile.i386`).
 
+## Frameworks
+
+`FirebirdPure\PDO` extends `\PDO`, so code that takes a PDO object takes it too. Two Firebird packages were tried on it,
+each with one scenario (`tests/frameworks`) that runs once on `pdo_firebird` and once on this library, with PHP 8.6.1
+against Firebird 5.0.4. Both give the same results on both.
+
+**Laravel** (`illuminate/database` 11.51 with `harrygulliford/laravel-firebird` 3.3.0): schema builder, query builder,
+Eloquent models with casts and relations, transactions with savepoints, pagination, `chunk()`, `cursor()`. The package
+makes its PDO object in its connector; a subclass that makes this one instead, bound in the container, is all it takes:
+
+```php
+final class PureFirebirdConnector extends \HarryGulliford\Firebird\FirebirdConnector
+{
+    protected function createPdoConnection($dsn, $username, #[\SensitiveParameter] $password, $options)
+    {
+        return new \FirebirdPure\PDO($dsn, $username, $password, $options);
+    }
+}
+
+$app->bind('db.connector.firebird', PureFirebirdConnector::class);
+```
+
+What fails, fails with both drivers: that package has no auto-increment columns, and `insertGetId()` and saving a
+new model ask PDO for `lastInsertId()`, which Firebird does not have; several rows in one `insert()` become
+`values (...), (...)`, which Firebird refuses; `DEFAULT` comes after `NOT NULL`, which Firebird refuses too; no `upsert()`.
+
+**Doctrine DBAL** (4.6.0, with the platform of `satag/doctrine-firebird-driver` 4.8.0): schema creation, introspection
+and changes, inserts and updates with types (dates, BLOBs, JSON), query builder with limits, array parameters,
+constraint violations turned into DBAL's exceptions, transactions with savepoints. That package's own driver needs
+another extension (`fbird_*` functions that php-firebird does not have), so the scenario uses DBAL's PDO layer and the
+package's platform, in a driver class of a few lines:
+
+```php
+final class PureFirebirdDriver extends \Satag\DoctrineFirebirdDriver\Driver\FirebirdDriver
+{
+    public function connect(array $params): \Doctrine\DBAL\Driver\Connection
+    {
+        return new \Doctrine\DBAL\Driver\PDO\Connection(new \FirebirdPure\PDO(
+            "firebird:dbname={$params['host']}:{$params['dbname']};charset=UTF8", $params['user'], $params['password'],
+            [\PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION]));
+    }
+}
+
+$conn = \Doctrine\DBAL\DriverManager::getConnection(['driverClass' => PureFirebirdDriver::class, 'serverVersion' => '2.5',
+    'host' => 'localhost', 'dbname' => '/data/app.fdb', 'user' => 'SYSDBA', 'password' => 'masterkey']);
+```
+
+The package's platforms for Firebird 3 to 5 fail to create tables on both drivers ("conversion error from string
+"1""); its generic platform, which `'serverVersion' => '2.5'` selects, works. DBAL binds its boolean type with
+`PDO::PARAM_BOOL`, which `pdo_firebird` refuses for a column that is not `BOOLEAN` and this library takes (see
+[Differences from pdo_firebird](#differences-from-pdo_firebird)). `lastInsertId()` fails on both.
+
 ## What is not implemented
 
-- Firebird 2.1 and older (protocol below 12), Win_Sspi and other authentication plugins.
+- InterBase before 6 (protocols below 10), Win_Sspi and other authentication plugins.
 - Embedded and local (non-TCP) connections.
 - A connection pool with a size limit, or one shared between PHP processes.
 
@@ -548,7 +618,8 @@ php-firebird included (`docker/Dockerfile.i386`).
 - Firebird 2.5 other than 2.5.9 SuperServer in Docker (Classic, SuperClassic, other builds); database names with characters
   outside ASCII, which Firebird 2.5 takes in the system's character set. The comparisons with `pdo_firebird` and php-firebird
   ran against it with the client library of Firebird 5, not that of 2.5.
-- Frameworks and libraries built on PDO (Doctrine DBAL, Laravel, ...). No claim is made that they work.
+- Frameworks and libraries built on PDO other than those in [Frameworks](#frameworks): Doctrine ORM, Symfony, Yii, ...
+  No claim is made that they work. Laravel and DBAL were tested with one scenario each, not with their own test suites.
 - Real applications written for php-firebird.
 
 ## Tests
@@ -567,6 +638,10 @@ builds a 32-bit one (`docker build --platform linux/386 -t fbpure-php32:8.4 -f d
 `PHP_IMAGE=fbpure-php32:8.4 docker/php.sh vendor/bin/phpunit`). Without the
 extensions those tests are skipped and the rest still runs. Against another server set `FB_HOST`, `FB_PORT`,
 `FB_USER`, `FB_PASSWORD` and `FB_DIR` (a directory on the server where databases may be created).
+`FB_MAX_PROTOCOL` makes the tests offer an older protocol, such as `10` or `11` against Firebird 2.5.
+
+`tests/frameworks/run.sh` runs the [Frameworks](#frameworks) scenarios on `pdo_firebird` and on this library and compares
+them; it installs the packages with composer (`docker/php.sh bash tests/frameworks/run.sh` with `FB_HOST` set).
 
 Result on 24 December 2026, version 0.6.0: the 238 tests pass with PHP 8.6.1 against Firebird 3.0.14, 4.0.7, 5.0.4 and
 6.0.0.2611, with PHP 8.3 against Firebird 5.0.4, with PHP 8.1.34 against Firebird 5.0.4 (220 tests there: PHPUnit on PHP

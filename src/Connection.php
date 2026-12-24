@@ -119,8 +119,15 @@ final class Connection
 
     /** @internal */
     public Channel $ch;
-    /** Protocol version the server accepted (12 to 20; 12 is Firebird 2.5) */
+    /** Protocol version the server accepted (10 to 20; 12 is Firebird 2.5, 10 and 11 Firebird 2.0 and 2.1) */
     public int $protocol = 0;
+    /**
+     * Whether the server accepted lazy send (protocol 11 and later), with which a request can name the object
+     * opened by the request sent just before it, so that both travel together
+     *
+     * @internal
+     */
+    public bool $lazySend = true;
     /**
      * The database as fbclient would name it in a connection string, "host:path" or "host/port:path";
      * DistributedTransaction stores it in the description of a two-phase commit, as fbclient does.
@@ -199,8 +206,9 @@ final class Connection
      *  - wireCompression: true to ask for zlib compression (default false; needs ext-zlib). See $compressed
      *  - inlineBlobSize: largest BLOB the server may send along with a row (default and maximum 65535 bytes,
      *    0 to switch it off); needs protocol 19
-     *  - maxProtocol: highest protocol version to offer, 12 to 20 (default). Protocol 12 (Firebird 2.5) is always
-     *    offered too; with it the login is Legacy_Auth, which has to be in authPlugin
+     *  - maxProtocol: highest protocol version to offer, 10 to 20 (default). Protocols 10 to 12 (Firebird 2.0 to
+     *    2.5) are always offered too, up to maxProtocol; with them the login is Legacy_Auth, which has to be in
+     *    authPlugin
      *  - authPlugin: "Srp256" (default), "Srp" or "Legacy_Auth", or a list such as "Srp256,Srp,Legacy_Auth": the
      *    first is tried first, the server may choose any other of the list. One Srp name alone offers Srp256 and Srp
      *  - timeout: seconds for connecting and for every read (default: none)
@@ -252,8 +260,8 @@ final class Connection
 
         $this->inlineBlobSize = max(0, min(65535, (int) ($options['inlineBlobSize'] ?? 65535)));
         $maxProtocol = (int) ($options['maxProtocol'] ?? 20);
-        if ($maxProtocol < 12 || $maxProtocol > 20) {
-            throw new \InvalidArgumentException('maxProtocol must be between 12 and 20');
+        if ($maxProtocol < 10 || $maxProtocol > 20) {
+            throw new \InvalidArgumentException('maxProtocol must be between 10 and 20');
         }
         $compress = !empty($options['wireCompression']);
         if ($compress && !\function_exists('inflate_init')) {
@@ -331,15 +339,18 @@ final class Connection
             . $param(self::CNCT_HOST, substr((string) (gethostname() ?: 'localhost'), 0, 255))
             . $param(self::CNCT_USER_VERIFICATION, '');
 
-        // 12: Firebird 2.5, which knows neither compression nor the plugins
-        $versions = array_merge([12], $maxProtocol >= 13 ? range(13, $maxProtocol) : []);
+        // 10 to 12: Firebird 2.0 to 2.5, which know neither compression nor the plugins
+        $versions = range(10, $maxProtocol);
         $packet = pack('N4', self::OP_CONNECT, self::OP_ATTACH, 3, 1)
             . self::xdrBytes($database)
             . pack('N', \count($versions))
             . self::xdrBytes($uid);
         foreach ($versions as $w => $v) {
-            // version, architecture (generic), minimum type, maximum type (lazy send; 0x100: compression), weight
-            $packet .= "\xFF\xFF" . pack('nN4', 0x8000 | $v, 1, 0, $compress && $v >= 13 ? 0x105 : 5, ($w + 1) * 2);
+            // version, architecture (generic), minimum type, maximum type (5: lazy send, from protocol 11 on;
+            // 3: batch send; 0x100: compression), weight
+            $type = $v < 11 ? 3 : ($compress && $v >= 13 ? 0x105 : 5);
+            // 10 is the protocol of InterBase 6, without the flag (0xFFFF8000, a negative short) that marks the Firebird ones
+            $packet .= ($v < 11 ? pack('N', $v) : "\xFF\xFF" . pack('n', 0x8000 | $v)) . pack('N4', 1, 0, $type, ($w + 1) * 2);
         }
         $ch->write($packet);
 
@@ -359,8 +370,9 @@ final class Connection
         $this->protocol = $ch->readInt() & 0xFF;
         $ch->readInt(); // architecture
         $acceptType = $ch->readInt();
+        $this->lazySend = ($acceptType & 0xFF) >= 5;
         if ($op === self::OP_ACCEPT && $this->protocol < 13) {
-            // Firebird 2.5: no plugins; the hash of the password goes with the attach
+            // Firebird 2.5 and older: no plugins; the hash of the password goes with the attach
             if (!\in_array('Legacy_Auth', explode(',', $pluginList), true)) {
                 throw new FirebirdException(
                     'The server is Firebird 2.5 or older, which only knows Legacy_Auth; add it to authPlugin, for example "Srp256,Legacy_Auth"',
@@ -549,8 +561,11 @@ final class Connection
         if (($options['role'] ?? '') !== '') {
             $dpb .= $item(self::DPB_SQL_ROLE_NAME, (string) $options['role']);
         }
-        $dpb .= $item(self::DPB_PROCESS_ID, pack('V', getmypid() ?: 0))
-            . $item(self::DPB_PROCESS_NAME, substr((string) ($_SERVER['argv'][0] ?? \PHP_SAPI), -255));
+        if ($this->protocol >= 11) {
+            // new in Firebird 2.1
+            $dpb .= $item(self::DPB_PROCESS_ID, pack('V', getmypid() ?: 0))
+                . $item(self::DPB_PROCESS_NAME, substr((string) ($_SERVER['argv'][0] ?? \PHP_SAPI), -255));
+        }
         if ($authData !== null) {
             $dpb .= $item(self::DPB_SPECIFIC_AUTH_DATA, $authData);
         }
@@ -1059,8 +1074,7 @@ final class Connection
     }
 
     /**
-     * Stop what the server is doing for this connection (protocol 12 and later, so every server this
-     * driver supports). The statement that runs fails with GDS code 335544794 ("operation was cancelled");
+     * Stop what the server is doing for this connection (protocol 12 and later: Firebird 2.5 and later). The statement that runs fails with GDS code 335544794 ("operation was cancelled");
      * the connection and its transactions stay usable.
      *
      * PHP runs one thing at a time, so call it from a signal handler while a statement runs, for example
@@ -1082,6 +1096,9 @@ final class Connection
         }
         if ($kind < self::CANCEL_DISABLE || $kind > self::CANCEL_RAISE) {
             throw new \InvalidArgumentException("Unknown cancel kind $kind");
+        }
+        if ($this->protocol < 12) {
+            throw new FirebirdException('Cancelling needs Firebird 2.5 or later', [335544378], -901, '0A000');
         }
         $this->ch->sendUrgent(pack('N2', self::OP_CANCEL, $kind));
     }
@@ -1616,14 +1633,21 @@ final class Connection
     public function readBlob(int $tr, string $blobId): string
     {
         $ch = $this->ch;
-        // open and the first read travel together; 0xFFFF means "the object just opened"
-        $ch->write(pack('N3', self::OP_OPEN_BLOB2, 0, $tr) . $blobId
-            . pack('N4', self::OP_GET_SEGMENT, 0xFFFF, $this->bufferSize(), 0));
-        try {
+        if (!$this->lazySend) {
+            // Firebird 2.0: one request at a time
+            $ch->write(pack('N3', self::OP_OPEN_BLOB2, 0, $tr) . $blobId);
             [$handle] = $this->response();
-        } catch (FirebirdException $e) {
-            $this->lazy++;
-            throw $e;
+            $ch->write(pack('N4', self::OP_GET_SEGMENT, $handle, $this->bufferSize(), 0));
+        } else {
+            // open and the first read travel together; 0xFFFF means "the object just opened"
+            $ch->write(pack('N3', self::OP_OPEN_BLOB2, 0, $tr) . $blobId
+                . pack('N4', self::OP_GET_SEGMENT, 0xFFFF, $this->bufferSize(), 0));
+            try {
+                [$handle] = $this->response();
+            } catch (FirebirdException $e) {
+                $this->lazy++;
+                throw $e;
+            }
         }
         $data = '';
         while (true) {
