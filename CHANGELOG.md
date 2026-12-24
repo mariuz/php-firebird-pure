@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 (24 December 2026)
 
 - **Laravel and Doctrine DBAL**: one scenario each (`tests/frameworks`), run on `pdo_firebird` and on
   `FirebirdPure\PDO`, gives the same results on both: Laravel 11 with `harrygulliford/laravel-firebird` 3.3.0, and

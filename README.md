@@ -12,7 +12,7 @@ It has three faces:
 | ibase style | `php-firebird` (the `interbase` extension) | `ibase_*()` and `fbird_*()` functions, defined only when the extension is not loaded; the same functions as `firebird_*()`, always defined |
 | Low level | — | `FirebirdPure\Connection`, `FirebirdPure\Statement` |
 
-Status: version 0.6.0, new code. It passes its tests against Firebird 2.5, 3.0, 4.0, 5.0 and a
+Status: version 0.7.0, new code. It passes its tests against Firebird 2.5, 3.0, 4.0, 5.0 and a
 6.0 snapshot, and it has not been used in production by anyone. Read
 [What is not implemented](#what-is-not-implemented) and [What was not tested](#what-was-not-tested)
 before relying on it.
@@ -643,9 +643,11 @@ extensions those tests are skipped and the rest still runs. Against another serv
 `tests/frameworks/run.sh` runs the [Frameworks](#frameworks) scenarios on `pdo_firebird` and on this library and compares
 them; it installs the packages with composer (`docker/php.sh bash tests/frameworks/run.sh` with `FB_HOST` set).
 
-Result on 24 December 2026, version 0.6.0: the 238 tests pass with PHP 8.6.1 against Firebird 3.0.14, 4.0.7, 5.0.4 and
-6.0.0.2611, with PHP 8.3 against Firebird 5.0.4, with PHP 8.1.34 against Firebird 5.0.4 (220 tests there: PHPUnit on PHP
-8.1 counts fewer), and with PHP 8.4.29 for i386 (32-bit) against Firebird 5.0.4. Against Firebird 2.5.9 (`docker/up.sh 25`, then `FB_HOST=fbpure-fb25
+Result on 24 December 2026, version 0.7.0: the 241 tests pass with PHP 8.6.1 against Firebird 3.0.14, 4.0.7, 5.0.4 and
+6.0.0.2611, with PHP 8.3 against Firebird 5.0.4, with PHP 8.1.34 against Firebird 5.0.4 (223 tests there: PHPUnit on PHP
+8.1 counts fewer), and with PHP 8.4.29 for i386 (32-bit) against Firebird 5.0.4. Against Firebird 2.5.9 they also pass over
+protocols 10 and 11 (`FB_MAX_PROTOCOL`), with 94 skipped. The Laravel and Doctrine DBAL scenarios give the same results on
+both drivers. Against Firebird 2.5.9 (`docker/up.sh 25`, then `FB_HOST=fbpure-fb25
 FB_DIR=/firebird/data FB_AUTH_PLUGIN=Legacy_Auth`) they pass with PHP 8.6.1, the comparisons with `pdo_firebird` and
 php-firebird included; 92 are skipped there, nearly all for what Firebird 2.5 does not have (protocols 13 and later, Srp,
 batches, timeouts, compression), and one for the event connection described in [Firebird 2.5](#firebird-25). Two tests
