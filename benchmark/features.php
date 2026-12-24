@@ -51,6 +51,7 @@ $features = [
     ['area' => 'PHP APIs', 'feature' => 'Low-level Connection and Statement classes', 'status' => 'yes'],
     ['area' => 'PHP APIs', 'feature' => 'PHP 8.1 to 8.6, 64-bit', 'status' => 'yes', 'note' => 'tested on Linux only'],
     ['area' => 'PHP APIs', 'feature' => 'Laravel (laravel-firebird) and Doctrine DBAL', 'status' => 'yes', 'note' => 'one scenario each, same results as on pdo_firebird'],
+    ['area' => 'PHP APIs', 'feature' => 'PHP on Windows', 'status' => 'yes', 'note' => 'tested with the windows.php.net builds of PHP 8.6 and 8.1, x64'],
     ['area' => 'PHP APIs', 'feature' => '32-bit PHP', 'status' => 'yes', 'note' => 'BIGINT as decimal strings, as the extensions do there; tested with PHP 8.4 for i386'],
 ];
 

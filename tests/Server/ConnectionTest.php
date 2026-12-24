@@ -117,9 +117,12 @@ final class ConnectionTest extends TestCase
         }
         $code = 'require $argv[1]; $c = new FirebirdPure\Connection(json_decode($argv[2], true));'
             . ' echo FirebirdPure\Wire\BigInt::backend(), " ", $c->isOpen() ? "open" : "closed";';
-        $cmd = 'FBPURE_BIGINT=bcmath ' . escapeshellarg(PHP_BINARY) . ' -r ' . escapeshellarg($code) . ' '
-            . escapeshellarg(\dirname(__DIR__, 2) . '/src/autoload.php') . ' ' . escapeshellarg(json_encode(Server::options(self::$db))) . ' 2>&1';
-        self::assertSame('bcmath open', shell_exec($cmd));
+        // an argument list and an environment, not a shell command line, so that it runs on Windows too
+        $p = proc_open([PHP_BINARY, '-r', $code, \dirname(__DIR__, 2) . '/src/autoload.php', json_encode(Server::options(self::$db))],
+            [1 => ['pipe', 'w'], 2 => ['redirect', 1]], $pipes, null, ['FBPURE_BIGINT' => 'bcmath'] + getenv());
+        $out = stream_get_contents($pipes[1]);
+        proc_close($p);
+        self::assertSame('bcmath open', $out);
     }
 
     /** The encryption plugin a default connection gets, null when the server has WireCrypt = Disabled */

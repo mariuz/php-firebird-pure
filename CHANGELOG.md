@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **PHP on Windows**: the suite passes with the windows.php.net builds of PHP 8.6.1 and 8.1.34 (x64) against Firebird
+  5.0.4 in Docker; nothing in the library needed changing. The tests that started PHP with a POSIX shell command line
+  (an environment variable before the command, `/dev/null`) now pass an argument list and an environment, and the test of a
+  failed event connection no longer assumes that the server is not on `127.0.0.1`. The README says how to run them.
+
 ## 0.7.0 (24 December 2026)
 
 - **Laravel and Doctrine DBAL**: one scenario each (`tests/frameworks`), run on `pdo_firebird` and on

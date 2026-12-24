@@ -161,7 +161,8 @@ final class EventsTest extends TestCase
         $c = self::connect(['timeout' => 20]);
         $host = new \ReflectionProperty($c, 'host');
         $real = $host->getValue($c);
-        $host->setValue($c, '127.0.0.1');
+        // an address where nothing listens: not the server's own, as when the tests reach it through a published port
+        $host->setValue($c, $real === '127.0.0.1' ? '127.0.0.2' : '127.0.0.1');
         try {
             $c->listen(['a']);
             self::fail('listen() worked without a server');

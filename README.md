@@ -603,7 +603,8 @@ The package's platforms for Firebird 3 to 5 fail to create tables on both driver
 
 ## What was not tested
 
-- PHP on Windows or macOS as the client. Development was on Windows, but PHP always ran in Linux containers.
+- PHP on macOS as the client. On Windows only the builds of [PHP on Windows](#php-on-windows) were tried, and not with
+  `pdo_firebird` or php-firebird loaded beside this library.
 - Connection character sets other than those of the tests: `UTF8`, `NONE`, `UNICODE_FSS`, the multi-byte `SJIS_0208`,
   `EUCJ_0208`, `CP943C`, `KSC_5601`, `BIG_5`, `GB_2312`, `GBK` and `GB18030`, and the single-byte `WIN1250` to `WIN1258`,
   `ISO8859_1`, `ISO8859_2`, `ISO8859_7`, `KOI8R`, `DOS850`, `DOS866` and `TIS620`. For the sets other than UTF8 the tests
@@ -639,6 +640,16 @@ builds a 32-bit one (`docker build --platform linux/386 -t fbpure-php32:8.4 -f d
 extensions those tests are skipped and the rest still runs. Against another server set `FB_HOST`, `FB_PORT`,
 `FB_USER`, `FB_PASSWORD` and `FB_DIR` (a directory on the server where databases may be created).
 `FB_MAX_PROTOCOL` makes the tests offer an older protocol, such as `10` or `11` against Firebird 2.5.
+
+### PHP on Windows
+
+The suite also runs with the PHP builds of windows.php.net (non-thread-safe, x64) and `gmp`, `openssl`, `sodium` and
+`mbstring` switched on in php.ini, against a Firebird server in Docker published on a port of the host. For events, set the
+server's `RemoteAuxPort` and publish that port too (with the `firebirdsql/firebird` image:
+`-e FIREBIRD_CONF_RemoteAuxPort=23051 -p 127.0.0.1:23051:23051`); otherwise the event tests fail, as any client would.
+On 24 December 2026, version 0.7.0, the 241 tests passed with PHP 8.6.1 and the 223 of PHPUnit 10 with PHP 8.1.34, both for
+Windows x64, against Firebird 5.0.4. Skipped there: the cancel and event tests that use a signal handler (Windows PHP
+has no `ext-pcntl`), and the comparisons with `pdo_firebird` and php-firebird, which were not installed.
 
 `tests/frameworks/run.sh` runs the [Frameworks](#frameworks) scenarios on `pdo_firebird` and on this library and compares
 them; it installs the packages with composer (`docker/php.sh bash tests/frameworks/run.sh` with `FB_HOST` set).

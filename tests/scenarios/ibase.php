@@ -268,7 +268,7 @@ $out['fetch blobs flag'] = ibase_fetch_row(ibase_query($db, "select cast('abc' a
 
 // events: another process posts ev_b until it is stopped, so it does not matter when the wait begins
 $poster = static fn (string $event) => proc_open([PHP_BINARY, __DIR__ . '/post_event.php', $database, $user, $password, $event],
-    [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
+    [1 => ['file', PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null', 'w'], 2 => ['file', PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null', 'w']], $pipes);
 $p = $poster('ev_b');
 $out['wait event'] = ibase_wait_event($db, 'ev_a', 'ev_b');
 proc_terminate($p);

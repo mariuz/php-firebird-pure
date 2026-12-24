@@ -349,22 +349,25 @@ final class IbaseTest extends TestCase
     {
         $db = Server::createDatabase('ibini2');
         try {
-            // PHP's zone and the system's differ, for the legacy IBASE_UNIXTIME
-            $php = 'TZ=America/New_York ' . escapeshellarg(PHP_BINARY) . ' -d date.timezone=Europe/Bucharest';
+            // PHP's zone and the system's differ, for the legacy IBASE_UNIXTIME; an argument list and an environment,
+            // not a shell command line, so that it runs on Windows too
+            $args = [PHP_BINARY, '-d', 'date.timezone=Europe/Bucharest'];
             if (!$withExtension && \extension_loaded('interbase')) {
-                $php .= ' -n';
+                $args[] = '-n';
                 foreach (['gmp', 'bcmath', 'openssl'] as $ext) {
                     if (\extension_loaded($ext) && is_file(\ini_get('extension_dir') . "/$ext." . PHP_SHLIB_SUFFIX)) {
-                        $php .= ' -d extension=' . $ext;
+                        array_push($args, '-d', "extension=$ext");
                     }
                 }
             }
             foreach (self::MORE_INI[$profile] as $name => $value) {
-                $php .= ' -d ' . escapeshellarg("ibase.$name=$value");
+                array_push($args, '-d', "ibase.$name=$value");
             }
-            $text = (string) shell_exec($php . ' ' . escapeshellarg(\dirname(__DIR__) . '/scenarios/ibase_ini_more.php') . ' '
-                . escapeshellarg(Server::name($db)) . ' ' . escapeshellarg(Server::user()) . ' ' . escapeshellarg(Server::password())
-                . ' ' . Server::major() . ' 2>&1');
+            array_push($args, \dirname(__DIR__) . '/scenarios/ibase_ini_more.php', Server::name($db), Server::user(), Server::password(),
+                (string) Server::major());
+            $p = proc_open($args, [1 => ['pipe', 'w'], 2 => ['redirect', 1]], $pipes, null, ['TZ' => 'America/New_York'] + getenv());
+            $text = (string) stream_get_contents($pipes[1]);
+            proc_close($p);
             $out = json_decode($text, true);
             self::assertIsArray($out, "The scenario did not finish ($profile):\n" . substr($text, 0, 3000));
             self::assertSame($withExtension ? 'extension' : 'pure', $out['implementation']);
@@ -448,11 +451,8 @@ final class IbaseTest extends TestCase
     /** default_trans_params, default_lock_timeout, the *_tz formats, legacy_flags and warnings */
     public function testMoreIniSettings(): void
     {
-        if (\extension_loaded('interbase') && !\function_exists('shell_exec')) {
-            self::markTestSkipped('Needs shell_exec to run without the interbase extension');
-        }
-        if (PHP_OS_FAMILY === 'Windows') {
-            self::markTestSkipped('Sets TZ for one command, as a POSIX shell does');
+        if (!\function_exists('proc_open')) {
+            self::markTestSkipped('Needs proc_open');
         }
         $outs = [];
         foreach (array_keys(self::MORE_INI) as $profile) {
