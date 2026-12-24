@@ -37,7 +37,9 @@ return static function (callable $connect, int $serverMajor, array &$out = []): 
     $ins = $db->prepare('insert into t values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
     // Firebird 2.5 has no BOOLEAN, and pdo_firebird sends false to a SMALLINT as '', which the server refuses
     [$yes, $no] = $serverMajor >= 3 ? [true, false] : [1, 0];
-    $out['param count ok'] = $ins->execute([1, 2, 9007199254740993, '1234.5678', '-0.05', '3.5', 1.5, 0.1, 'héllo ☃', 'ab',
+    // on 32-bit PHP this BIGINT is too wide for an int, and a float would lose digits
+    $big = PHP_INT_SIZE === 8 ? 9007199254740993 : '9007199254740993';
+    $out['param count ok'] = $ins->execute([1, 2, $big, '1234.5678', '-0.05', '3.5', 1.5, 0.1, 'héllo ☃', 'ab',
         '2026-12-20', '18:45:01', '2026-12-20 18:45:01', $yes, 'text blob ☃', "bin\x00\xff", "\x00\x01\x02"]);
     $out['insert rowCount'] = $ins->rowCount();
     $ins->execute([2, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null]);
@@ -122,7 +124,7 @@ return static function (callable $connect, int $serverMajor, array &$out = []): 
     $st->execute([0.1]);
     $out['float param'] = $rows($st);
     $st = $db->prepare('select id from t where bi = ?');
-    $st->execute([9007199254740993]);
+    $st->execute([$big]);
     $out['bigint param'] = $rows($st);
 
     // DML counts

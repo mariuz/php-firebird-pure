@@ -62,12 +62,14 @@ final class StatementTest extends TestCase
     public function testTypesRoundTrip(): void
     {
         $bin = random_bytes(100000);
+        // 32-bit PHP: a BIGINT comes back as a string, and is bound as one to keep all its digits
+        $big = PHP_INT_SIZE === 8 ? 9007199254740993 : '9007199254740993';
         $ins = $this->c->prepare($this->tr, 'insert into t values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
         self::assertSame(Statement::TYPE_INSERT, $ins->type);
         self::assertCount(15, $ins->params);
         self::assertSame('NUMERIC', $ins->params[3]->typeName());
         $ins->execute($this->tr, [1, 'héllo wörld ☃', 'ab', '1234.5678', 3.25, '2026-12-20 18:45:01.1234', '2026-12-20', '18:45:01',
-            true, 'text blob ☃', $bin, -5, 9007199254740993, 1.5, "\x00\xff\x80\x01"], true);
+            true, 'text blob ☃', $bin, -5, $big, 1.5, "\x00\xff\x80\x01"], true);
         self::assertSame(1, $ins->affectedRows());
         $ins->execute($this->tr, array_merge([2], array_fill(0, 14, null)));
         $ins->execute($this->tr, [3, '', 'x', '-0.0001', -1e300, new \DateTimeImmutable('1999-12-31 23:59:59'),
@@ -82,10 +84,10 @@ final class StatementTest extends TestCase
         self::assertSame(md5($bin), md5($row[10]));
         $row[10] = null;
         self::assertSame([1, 'héllo wörld ☃', 'ab   ', '1234.5678', 3.25, '2026-12-20 18:45:01', '2026-12-20', '18:45:01',
-            $yes, 'text blob ☃', null, -5, 9007199254740993, 1.5, "\x00\xff\x80\x01"], $row);
+            $yes, 'text blob ☃', null, -5, $big, 1.5, "\x00\xff\x80\x01"], $row);
         self::assertSame(array_merge([2], array_fill(0, 14, null)), $sel->fetch());
         self::assertSame([3, '', 'x    ', '-0.0001', -1e300, '1999-12-31 23:59:59', '1600-01-01', '00:00:00',
-            $no, '', '', 32767, PHP_INT_MIN, 2.5, ''], $sel->fetch());
+            $no, '', '', 32767, Server::int64(PHP_INT_MIN), 2.5, ''], $sel->fetch());
         self::assertNull($sel->fetch());
         self::assertNull($sel->fetch());
     }
@@ -121,7 +123,7 @@ final class StatementTest extends TestCase
 
     public function testParametersAndExpressions(): void
     {
-        self::assertSame([1, 'x'], $this->one('select count(*), cast(? as varchar(10)) from rdb$database where 1 = ?', ['x', 1]));
+        self::assertSame([Server::int64(1), 'x'], $this->one('select count(*), cast(? as varchar(10)) from rdb$database where 1 = ?', ['x', 1]));
         self::assertSame([7], $this->one('select cast(? as integer) from rdb$database', ['7']));
         self::assertSame(['2.50'], $this->one('select cast(? as numeric(9,2)) from rdb$database', [2.5]));
         self::assertSame([null], $this->one('select cast(? as integer) from rdb$database', [null]));
@@ -201,7 +203,7 @@ final class StatementTest extends TestCase
             $n = $st->fetch()[0];
             $st->free();
             $c2->commit($t);
-            return $n;
+            return (int) $n;
         };
         self::assertSame(0, $read());
         $this->c->commitRetaining($tr);

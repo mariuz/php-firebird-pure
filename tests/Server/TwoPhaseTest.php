@@ -90,7 +90,7 @@ final class TwoPhaseTest extends TestCase
         $tr = $o->startTransaction();
         $st = $o->prepare($tr, 'select count(*) from rdb$transactions');
         $st->execute($tr);
-        self::assertSame([0], $st->fetch());
+        self::assertSame([Server::int64(0)], $st->fetch());
         $o->commit($tr);
     }
 
@@ -147,7 +147,7 @@ final class TwoPhaseTest extends TestCase
             $tr = $o->startTransaction();
             $st = $o->prepare($tr, 'select rdb$transaction_id, rdb$transaction_state, rdb$transaction_description from rdb$transactions');
             $st->execute($tr);
-            self::assertSame([$id, 1, $expected], $st->fetch()); // state 1: in limbo
+            self::assertSame([Server::int64($id), 1, $expected], $st->fetch()); // state 1: in limbo
             $o->commit($tr);
         }
         $t->commit();

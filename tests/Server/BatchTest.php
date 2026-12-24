@@ -102,7 +102,7 @@ final class BatchTest extends TestCase
         $b->add([2, null]);
         $b->add([3, 'żółć ☃']);
         $this->assertSame(3, $b->count());
-        $this->assertSame([[0]], $this->all('select count(*) from t'));     // nothing has run yet
+        $this->assertSame([[Server::int64(0)]], $this->all('select count(*) from t'));     // nothing has run yet
         $r = $b->execute($this->tr);
         $this->assertSame([3, [1, 1, 1], [], 3], [$r->rows, $r->counts, $r->errors, $r->affectedRows()]);
         $this->assertSame(0, $b->count());
@@ -310,13 +310,13 @@ final class BatchTest extends TestCase
             for ($i = 1; $i <= 40000; $i++) {
                 $b->add([$i, "row number $i"]);
                 if ($i % 9000 === 0) {
-                    $this->assertSame([[0]], $this->all('select count(*) from t', $c, $tr));
+                    $this->assertSame([[Server::int64(0)]], $this->all('select count(*) from t', $c, $tr));
                 }
             }
             $this->assertSame(40000, $b->count());
             $r = $b->execute($tr);
             $this->assertSame([40000, 40000], [$r->rows, $r->affectedRows()]);
-            $this->assertSame([[40000, 800020000]], $this->all("select count(*), sum(id) from t where v = 'row number ' || id", $c, $tr));
+            $this->assertSame([[Server::int64(40000), Server::int64(800020000)]], $this->all("select count(*), sum(id) from t where v = 'row number ' || id", $c, $tr));
             $b->close();
             $c->rollback($tr);
             $c->close();

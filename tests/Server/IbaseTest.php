@@ -156,8 +156,8 @@ final class IbaseTest extends TestCase
         self::assertTrue($out['update none']);
         self::assertSame(0, $out['affected none']);
         self::assertSame(['handle', [10, 'ret']], $out['insert returning']);
-        self::assertSame([0], $out['after rollback']);
-        self::assertSame([1], $out['after commit']);
+        self::assertSame([Server::int64(0)], $out['after rollback']);
+        self::assertSame([Server::int64(1)], $out['after commit']);
         self::assertSame('ev_b', $out['wait event']);
         self::assertSame(['handle', true], [$out['service attach'], $out['service detach']]);
         self::assertStringContainsString('gbak:', $out['backup']);
@@ -175,8 +175,8 @@ final class IbaseTest extends TestCase
         self::assertSame(['CONSISTENCY'], $out['isolation consistency']);
         self::assertFalse($out['read only insert']);
         self::assertSame(-817, $out['read only errcode']);
-        self::assertSame([0], $out['uncommitted invisible']);
-        self::assertSame([1], $out['committed visible']);
+        self::assertSame([Server::int64(0)], $out['uncommitted invisible']);
+        self::assertSame([Server::int64(1)], $out['committed visible']);
         self::assertSame(-104, $out['syntax errcode']);
         self::assertSame(-204, $out['unknown table errcode']);
         self::assertSame(-803, $out['duplicate errcode']);
@@ -231,7 +231,7 @@ final class IbaseTest extends TestCase
         self::assertSame([true, [1, 'a'], 1, [false, -504], ['cur']],
             [$out['name result'], $out['first row'], $out['update current'], $out['bad cursor'], $out['after cursor']]);
         self::assertSame([0, 2, 1, 0], [$out['affected before'], $out['affected'], $out['affected again'], $out['affected by a select']]);
-        self::assertSame([true, [16384, 'WIN1252'], [0], true], [$out['create'], $out['created'], $out['default link is the new one'], $out['drop created']]);
+        self::assertSame([true, [16384, 'WIN1252'], [Server::int64(0)], true], [$out['create'], $out['created'], $out['default link is the new one'], $out['drop created']]);
         self::assertSame([['NONE', 1], true], [$out['created with set names'], $out['drop second']]);
         self::assertSame([false, -904], $out['not a create']);
         if (\extension_loaded('interbase')) {
@@ -280,7 +280,7 @@ final class IbaseTest extends TestCase
         }
         $out = $this->twoPhaseScenario(false);
         self::assertSame([1, 1, 1], [$out['insert a'], $out['insert b'], $out['execute b']]);
-        self::assertSame([1], $out['select a']);
+        self::assertSame([Server::int64(1)], $out['select a']);
         self::assertSame([false, 'Link id is ambiguous: transaction spans multiple connections.'], $out['transaction alone']);
         self::assertSame(['a' => [], 'b' => []], $out['rows before commit']);
         self::assertTrue($out['commit']);
@@ -462,7 +462,8 @@ final class IbaseTest extends TestCase
         self::assertSame([1, 1, 2, 2], [$outs['default']['insert result'], $outs['default']['affected after insert'],
             $outs['default']['update result'], $outs['default']['affected after update']]);
         // 2026-12-23 in New York, the system's zone; a TIME on 1899-12-31
-        self::assertSame([1798002000, -2208989699, 1798069501], $outs['default']['unixtime']);
+        // on 32-bit PHP a moment outside its ints is -1, as php-firebird gives there
+        self::assertSame([1798002000, PHP_INT_SIZE === 8 ? -2208989699 : -1, 1798069501], $outs['default']['unixtime']);
         // without them: a handle for every statement, the count on demand, IBASE_UNIXTIME in UTC and not for TIME
         self::assertSame(['handle', false, 1], [$outs['fixed']['insert result'], $outs['fixed']['affected after insert'],
             $outs['fixed']['query affected after insert']]);

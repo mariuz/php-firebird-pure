@@ -19,7 +19,7 @@ before relying on it.
 
 ## Requirements
 
-- PHP 8.1 or later, 64-bit. Tested with PHP 8.1 to 8.6 on Linux.
+- PHP 8.1 or later, 64-bit or 32-bit (see [32-bit PHP](#32-bit-php)). Tested with PHP 8.1 to 8.6 on Linux.
 - `ext-gmp` or `ext-bcmath` for the SRP login (gmp is much faster).
 - `ext-openssl` with the `chacha20` cipher for ChaCha wire encryption. Without it only Arc4
   (implemented in PHP) or no encryption is possible.
@@ -508,12 +508,28 @@ except that two persistent PDO objects open at once each keep their own transact
 php-firebird 6.1.1 in `tests/scenarios/ibase_persistent_ini.php`, under eight combinations: the same server connection
 at every step, and the same warnings.
 
+## 32-bit PHP
+
+On 32-bit PHP, whose integers have 32 bits, values that need more are handled as `pdo_firebird` and php-firebird handle
+them there:
+
+- `BIGINT` columns, `COUNT(*)` and other 64-bit results come back as decimal strings (`'3'`), at every level of the
+  library, also when the value would fit in 32 bits; `BIGINT` array elements too. `SMALLINT` and `INTEGER` stay ints.
+  To write a value wider than 32 bits, bind it as a string: a PHP float has only 53 bits of precision.
+- `IBASE_UNIXTIME` gives `-1` for a moment before 1901-12-13 or after 2038-01-19, as php-firebird does there
+  (the C library's `mktime()` fails). This includes the legacy `TIME`, read as a moment on 1899-12-31.
+- Not supported there: transaction ids above 2,147,483,647 (`Connection::limboTransactions()`,
+  `reconnectTransaction()` and the limbo functions of the service manager), positions past that for scrollable cursors,
+  and more than 128 GiB sent over one connection with ChaCha wire encryption.
+
+Tested with PHP 8.4.29 for i386 against Firebird 5.0.4: the whole suite passes, the comparisons with `pdo_firebird` and
+php-firebird included (`docker/Dockerfile.i386`).
+
 ## What is not implemented
 
 - Firebird 2.1 and older (protocol below 12), Win_Sspi and other authentication plugins.
 - Embedded and local (non-TCP) connections.
 - A connection pool with a size limit, or one shared between PHP processes.
-- 32-bit PHP.
 
 ## What was not tested
 
@@ -546,7 +562,9 @@ docker/php.sh composer install
 FB_HOST=fbpure-fb5 docker/php.sh vendor/bin/phpunit
 ```
 
-The image has PHP with `pdo_firebird` and php-firebird 6.1.1, so the comparison tests run too. Without the
+The image has PHP with `pdo_firebird` and php-firebird 6.1.1, so the comparison tests run too. `docker/Dockerfile.i386`
+builds a 32-bit one (`docker build --platform linux/386 -t fbpure-php32:8.4 -f docker/Dockerfile.i386 docker`, then
+`PHP_IMAGE=fbpure-php32:8.4 docker/php.sh vendor/bin/phpunit`). Without the
 extensions those tests are skipped and the rest still runs. Against another server set `FB_HOST`, `FB_PORT`,
 `FB_USER`, `FB_PASSWORD` and `FB_DIR` (a directory on the server where databases may be created).
 

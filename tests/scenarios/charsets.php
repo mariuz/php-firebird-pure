@@ -73,7 +73,7 @@ return static function (callable $connect, int $serverMajor): array {
             $db = $connect($set);
             $db->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
             $db->prepare("insert into $t values (2, ?, ?, ?, ?, ?)")->execute(\array_slice($row, 0, 5));
-            $st = $db->prepare("select count(*) from $t where v = ? and nv = ?");
+            $st = $db->prepare("select cast(count(*) as integer) from $t where v = ? and nv = ?");
             $st->execute([rtrim($row[0]), rtrim($row[3])]);
             return $st->fetchColumn();
         });

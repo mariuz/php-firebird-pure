@@ -339,7 +339,7 @@ final class Connection
             . self::xdrBytes($uid);
         foreach ($versions as $w => $v) {
             // version, architecture (generic), minimum type, maximum type (lazy send; 0x100: compression), weight
-            $packet .= pack('N5', 0xFFFF8000 | $v, 1, 0, $compress && $v >= 13 ? 0x105 : 5, ($w + 1) * 2);
+            $packet .= "\xFF\xFF" . pack('nN4', 0x8000 | $v, 1, 0, $compress && $v >= 13 ? 0x105 : 5, ($w + 1) * 2);
         }
         $ch->write($packet);
 

@@ -37,7 +37,10 @@ ibase_commit($db);
 $other = ibase_connect($name, $user, $password, 'NONE');
 $t1 = ibase_trans(IBASE_WRITE | IBASE_CONCURRENCY | IBASE_NOWAIT, $db);
 ibase_query($db, $t1, "update t set s = 'x' where id = 1");
-$t2 = ibase_trans(IBASE_WRITE | IBASE_COMMITTED | IBASE_REC_VERSION | IBASE_WAIT | IBASE_LOCK_TIMEOUT, 2, $other);
+// with IBASE_REC_VERSION too, php-firebird 6.1.1 writes 9 bytes into its 8-byte transaction parameter buffer; on
+// 32-bit PHP that corrupts the timeout, and the statement waits for 43 minutes instead of 2 seconds
+$recVersion = PHP_INT_SIZE === 8 ? IBASE_REC_VERSION : 0;
+$t2 = ibase_trans(IBASE_WRITE | IBASE_COMMITTED | $recVersion | IBASE_WAIT | IBASE_LOCK_TIMEOUT, 2, $other);
 [$r, $seconds] = $took(static fn () => @ibase_query($other, $t2, "update t set s = 'y' where id = 1"));
 $out['lock timeout'] = [$r, ibase_errcode(), $seconds];
 ibase_rollback($t2);

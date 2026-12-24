@@ -847,6 +847,16 @@ final class Runtime
 
     // ------------------------------------------------------------------ fetching
 
+    /** A moment as a Unix timestamp; on 32-bit PHP -1 where it does not fit, as php-firebird gives there (mktime()). */
+    private static function unixTime(\DateTimeImmutable $d): int
+    {
+        if (PHP_INT_SIZE === 8) {
+            return $d->getTimestamp();
+        }
+        $s = $d->format('U');
+        return $s === (string) (int) $s ? (int) $s : -1;
+    }
+
     /**
      * A date or time column as php-firebird 6.1.1 returns it: a string in the configured format, or with IBASE_UNIXTIME
      * a timestamp. The legacy IBASE_UNIXTIME (ibase.legacy_flags 1, the default) reads zone-less values in the system's
@@ -857,15 +867,15 @@ final class Runtime
     {
         if ($flags & IBASE_UNIXTIME) {
             if ($how === 'S') {
-                return (new \DateTimeImmutable($v))->getTimestamp();
+                return self::unixTime(new \DateTimeImmutable($v));
             }
             $legacy = self::legacy(1);
             if ($how === 'd' || $how === 's') {
-                return (new \DateTimeImmutable($v, $legacy ? self::systemZone() : new \DateTimeZone('UTC')))->getTimestamp();
+                return self::unixTime(new \DateTimeImmutable($v, $legacy ? self::systemZone() : new \DateTimeZone('UTC')));
             }
             if ($legacy) {
                 $local = $how === 'T' ? (string) preg_replace('/ \S+$/', '', $v) : $v;
-                return (new \DateTimeImmutable('1899-12-31 ' . $local, self::systemZone()))->getTimestamp();
+                return self::unixTime(new \DateTimeImmutable('1899-12-31 ' . $local, self::systemZone()));
             }
         }
         [$format, $default] = match ($how) {

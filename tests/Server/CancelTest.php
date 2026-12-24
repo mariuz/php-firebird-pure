@@ -104,7 +104,7 @@ final class CancelTest extends TestCase
         $st = $c->prepare($tr, 'execute block returns (i bigint) as begin i = 0; while (i < 300000) do i = i + 1; suspend; end');
         $st->timeout = 60000;
         $st->execute($tr);
-        self::assertSame([300000], $st->fetch());
+        self::assertSame([Server::int64(300000)], $st->fetch());
         $c->rollback($tr);
         $c->close();
 

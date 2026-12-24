@@ -53,7 +53,7 @@ $iid = static function ($link): int {
     $r = ibase_query($link, 'select current_connection from rdb$database');
     $v = ibase_fetch_row($r)[0];
     ibase_free_result($r);
-    return $v;
+    return (int) $v; // a string on 32-bit PHP
 };
 $l = ibase_pconnect($name, $user, $password, 'UTF8');
 $linkId = $iid($l);

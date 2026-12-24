@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace FirebirdPure;
 
+use FirebirdPure\Wire\Int64;
+
 /**
  * A prepared statement and its cursor.
  *
@@ -704,7 +706,7 @@ final class Statement
             }
             if (\is_int($v)) {
                 $blr .= "\x10\x00\x07\x00";
-                $vals[$i] = pack('J', $v);
+                $vals[$i] = Int64::write($v);
                 continue;
             }
             if (\is_float($v)) {
@@ -905,9 +907,9 @@ final class Statement
             }
             $position -= $cached + ($this->eof && !$this->pastEnd ? 1 : 0);
         }
-        $position = max(-0x80000000, min(0x7FFFFFFF, $position)); // 32 bits in the protocol
+        $position = max(~0x7FFFFFFF, min(0x7FFFFFFF, $position)); // 32 bits in the protocol
         $this->conn->ch->write(pack('N2', self::OP_FETCH_SCROLL, $this->handle) . self::xdr($this->outBlr)
-            . pack('N4', 0, 1, $operation, $position & 0xFFFFFFFF));
+            . pack('N4', 0, 1, $operation, $position));
         $this->readBatch();
         // without a row the position is after the last row or before the first one
         $this->eof = $this->pastEnd = $this->rowCount === 0
@@ -1089,7 +1091,8 @@ final class Statement
                     $row[] = $v > 0x7FFFFFFF ? $v - 0x100000000 : $v;
                     break;
                 case 4: // K_INT64
-                    $row[] = unpack('J', $buf, $pos)[1];
+                    // 32-bit PHP: as a decimal string, as pdo_firebird and php-firebird do there
+                    $row[] = PHP_INT_SIZE === 8 ? unpack('J', $buf, $pos)[1] : Int64::text($buf, $pos);
                     break;
                 case 0: // K_TEXT
                     $row[] = substr($buf, $pos, $ln);
@@ -1129,10 +1132,10 @@ final class Statement
                     break;
                 case 3: // K_INT32_SCALED
                     $v = unpack('N', $buf, $pos)[1];
-                    $row[] = self::scaled($v > 0x7FFFFFFF ? $v - 0x100000000 : $v, $this->extra[$i]);
+                    $row[] = self::scaledInt($v > 0x7FFFFFFF ? $v - 0x100000000 : $v, $this->extra[$i]);
                     break;
                 case 5: // K_INT64_SCALED
-                    $row[] = self::scaled(unpack('J', $buf, $pos)[1], $this->extra[$i]);
+                    $row[] = Int64::scaled($buf, $pos, $this->extra[$i]);
                     break;
                 case 12: // K_BOOLEAN
                     $row[] = $buf[$pos] !== "\0";
@@ -1272,7 +1275,8 @@ final class Statement
     }
 
     /** An integer and a count of decimal places as a decimal string. */
-    private static function scaled(int $v, int $places): string
+    /** @internal an integer with $places decimal places, as a decimal string */
+    public static function scaledInt(int $v, int $places): string
     {
         if ($places <= 0) {
             return $v . str_repeat('0', -$places);
@@ -1292,8 +1296,8 @@ final class Statement
         return $sign . substr($s, 0, $ln - $places) . '.' . substr($s, $ln - $places);
     }
 
-    /** A big-endian two's complement 128-bit integer as a decimal string. */
-    private static function int128(string $bytes, int $places): string
+    /** @internal a big-endian two's complement 128-bit integer as a decimal string */
+    public static function int128(string $bytes, int $places): string
     {
         $neg = (\ord($bytes[0]) & 0x80) !== 0;
         if ($neg) {

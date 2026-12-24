@@ -45,10 +45,12 @@ $out['create table'] = ibase_query($db, 'create table t (
 $out['commit'] = ibase_commit($db);
 
 $ins = ibase_prepare($db, 'insert into t values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
+// on 32-bit PHP this BIGINT is too wide for an int, and a float would lose digits
+$big = PHP_INT_SIZE === 8 ? 9007199254740993 : '9007199254740993';
 $out['prepare'] = $handle($ins);
 $out['num params'] = ibase_num_params($ins);
 $out['param info'] = [ibase_param_info($ins, 0), ibase_param_info($ins, 3), ibase_param_info($ins, 8), ibase_param_info($ins, 14)];
-$out['insert 1'] = ibase_execute($ins, 1, 2, 9007199254740993, '1234.5678', '-0.05', '3.5', 1.5, 0.1, 'héllo ☃', 'ab',
+$out['insert 1'] = ibase_execute($ins, 1, 2, $big, '1234.5678', '-0.05', '3.5', 1.5, 0.1, 'héllo ☃', 'ab',
     '2026-12-20', '18:45:01', '2026-12-20 18:45:01', true, 'text blob ☃', "bin\x00\xff", "\x00\x01\x02");
 $out['affected after insert'] = ibase_affected_rows($db);
 $out['insert 2'] = ibase_execute($ins, 2, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);

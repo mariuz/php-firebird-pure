@@ -96,6 +96,12 @@ final class Server
         }
     }
 
+    /** A BIGINT value as this library reads it: an int, or on 32-bit PHP a decimal string, as the extensions do there. */
+    public static function int64(int $v): int|string
+    {
+        return PHP_INT_SIZE === 8 ? $v : (string) $v;
+    }
+
     public static function major(): int
     {
         if (self::$major === null) {

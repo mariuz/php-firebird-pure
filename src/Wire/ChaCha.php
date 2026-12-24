@@ -17,8 +17,9 @@ final class ChaCha implements Cipher
     private string $nonce;
     private bool $wide;
     private int $start;
-    /** bytes processed so far */
-    private int $offset = 0;
+    /** 64-byte blocks used up so far, and bytes used of the next one */
+    private int $block = 0;
+    private int $skip = 0;
 
     /**
      * @param string $key   32 bytes
@@ -51,12 +52,12 @@ final class ChaCha implements Cipher
         if ($data === '') {
             return '';
         }
-        $block = intdiv($this->offset, 64);
-        $skip = $this->offset % 64;
-        $this->offset += \strlen($data);
-        $iv = $this->wide
-            ? pack('P', $block) . $this->nonce
-            : pack('V', ($this->start + $block) & 0xFFFFFFFF) . $this->nonce;
+        $block = $this->block;
+        $skip = $this->skip;
+        // counted in blocks, not bytes, so that 32-bit PHP gets as far as 2^31 blocks (128 GiB)
+        $this->block += intdiv($skip + \strlen($data), 64);
+        $this->skip = ($skip + \strlen($data)) % 64;
+        $iv = ($this->wide ? pack('V2', $block, $block >> 31 >> 1) : self::addU32($this->start, $block)) . $this->nonce;
         if ($skip === 0) {
             return openssl_encrypt($data, 'chacha20', $this->key, OPENSSL_RAW_DATA, $iv);
         }
@@ -64,5 +65,13 @@ final class ChaCha implements Cipher
             openssl_encrypt(str_repeat("\0", $skip) . $data, 'chacha20', $this->key, OPENSSL_RAW_DATA, $iv),
             $skip
         );
+    }
+
+    /** $a + $b modulo 2^32, as 4 little-endian bytes, without going past 32 bits (32-bit PHP) */
+    private static function addU32(int $a, int $b): string
+    {
+        $lo = ($a & 0xFFFF) + ($b & 0xFFFF);
+        $hi = (($a >> 16) & 0xFFFF) + (($b >> 16) & 0xFFFF) + ($lo >> 16);
+        return pack('v2', $lo & 0xFFFF, $hi & 0xFFFF);
     }
 }

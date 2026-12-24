@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace FirebirdPure;
 
+use FirebirdPure\Wire\Int64;
+
 /**
  * Many executions of one statement in a few round trips: the batch API of Firebird 4 and later.
  *
@@ -232,7 +234,7 @@ final class Batch
                     }
                 }
                 $blobs[] = $v;
-                $values .= pack('J', $this->lastBlobId + \count($blobs));
+                $values .= Int64::write($this->lastBlobId + \count($blobs));
             } elseif ($kind === self::K_DOUBLE) {
                 if (\is_string($v) && !is_numeric(trim($v))) {
                     throw new FirebirdException("conversion error from string \"$v\"", [335544334], -413, '22018');
@@ -263,7 +265,7 @@ final class Batch
         }
         // nothing can fail in this row any more
         foreach ($blobs as $blob) {
-            $id = pack('J', ++$this->lastBlobId);
+            $id = Int64::write(++$this->lastBlobId);
             if ($blob instanceof BlobId) {
                 $this->registrations .= pack('N2', self::OP_BATCH_REGBLOB, $this->st->handle()) . $blob->id . $id;
                 $this->registered++;

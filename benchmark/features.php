@@ -50,7 +50,7 @@ $features = [
     ['area' => 'PHP APIs', 'feature' => 'firebird_* functions, usable next to php-firebird', 'status' => 'yes', 'note' => 'same functions as ibase_*; tested side by side with the extension'],
     ['area' => 'PHP APIs', 'feature' => 'Low-level Connection and Statement classes', 'status' => 'yes'],
     ['area' => 'PHP APIs', 'feature' => 'PHP 8.1 to 8.6, 64-bit', 'status' => 'yes', 'note' => 'tested on Linux only'],
-    ['area' => 'PHP APIs', 'feature' => '32-bit PHP', 'status' => 'no'],
+    ['area' => 'PHP APIs', 'feature' => '32-bit PHP', 'status' => 'yes', 'note' => 'BIGINT as decimal strings, as the extensions do there; tested with PHP 8.4 for i386'],
 ];
 
 if (PHP_SAPI === 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE__) {

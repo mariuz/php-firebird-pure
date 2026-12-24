@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **32-bit PHP**: the library runs there, and the whole suite passes with PHP 8.4 for i386 against Firebird 5.0.4, the
+  comparisons with `pdo_firebird` and php-firebird included. As in those extensions, `BIGINT` values come back as
+  decimal strings there, and `IBASE_UNIXTIME` gives `-1` for a moment outside the 32-bit range. Before, ChaCha wire
+  encryption, the first packet of a connection and every `BIGINT` used 64-bit `pack()` codes, which 32-bit PHP
+  refuses. A Dockerfile for the 32-bit test image is in `docker/Dockerfile.i386`.
+- Found on the way: with `IBASE_REC_VERSION | IBASE_LOCK_TIMEOUT`, php-firebird 6.1.1 writes past its transaction
+  parameter buffer; on 32-bit PHP a 2-second lock timeout then waited 43 minutes. The comparison scenario leaves out
+  `IBASE_REC_VERSION` there.
+
 ## 0.5.0 (24 December 2026)
 
 - **The persistent-link settings** of php-firebird: `ibase.allow_persistent`, `max_persistent` and `reuse_connections`

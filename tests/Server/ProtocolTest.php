@@ -241,7 +241,7 @@ final class ProtocolTest extends TestCase
         }
         $st = $c->prepare($tr, 'select count(*) from s where i >= 100');
         $st->execute($tr);
-        self::assertSame([1], $st->fetch());
+        self::assertSame([Server::int64(1)], $st->fetch());
         $st->free();
         self::assertSame([], $c->executeScript($tr, " -- nothing\n /* at all */ ; "));
         $c->rollback($tr);
@@ -373,10 +373,13 @@ final class ProtocolTest extends TestCase
                 self::assertSame($want, $row, "$n rows, batch $batch, step $step: " . implode(', ', \array_slice($log, -8)));
             }
             // positions that do not fit in the 32 bits of the protocol are still far outside, not somewhere inside
-            self::assertNull($st->fetchAbsolute((1 << 32) + 1));
-            self::assertNull($st->fetchAbsolute(-(1 << 32) - 1));
-            self::assertSame($n > 0 ? [1] : null, $st->fetch());
-            self::assertNull($st->fetchRelative(1 << 32));
+            // (only 64-bit PHP has such positions)
+            if (PHP_INT_SIZE === 8) {
+                self::assertNull($st->fetchAbsolute((1 << 32) + 1));
+                self::assertNull($st->fetchAbsolute(-(1 << 32) - 1));
+                self::assertSame($n > 0 ? [1] : null, $st->fetch());
+                self::assertNull($st->fetchRelative(1 << 32));
+            }
             self::assertSame($n, $st->recordCount());
             $st->free();
         }

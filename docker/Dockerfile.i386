@@ -1,0 +1,21 @@
+# 32-bit PHP (i386) with pdo_firebird and php-firebird, built against Debian's 32-bit Firebird headers
+ARG PHP_VERSION=8.4
+FROM i386/php:${PHP_VERSION}-cli
+ARG PHP_FIREBIRD_TAG=v6.1.1
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        git unzip libgmp-dev firebird-dev libonig-dev libicu-dev ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+RUN docker-php-ext-install -j"$(nproc)" gmp bcmath pcntl pdo_firebird mbstring
+RUN git clone --depth 1 --branch ${PHP_FIREBIRD_TAG} https://github.com/FirebirdSQL/php-firebird.git /usr/src/php-firebird \
+    && cd /usr/src/php-firebird && phpize && ./configure && make -j"$(nproc)" && make install \
+    && docker-php-ext-enable interbase
+# the Firebird 5 client (Debian's 32-bit one is Firebird 3's, without time zones), first in the linker path
+ARG FB_TARBALL=https://github.com/FirebirdSQL/firebird/releases/download/v5.0.4/Firebird-5.0.4.1812-0-linux-x86.tar.gz
+RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/* \
+    && mkdir /tmp/fb && cd /tmp/fb && curl -fsSL "$FB_TARBALL" | tar xz --strip-components=1 \
+    && mkdir /tmp/fb/root && tar xzf buildroot.tar.gz -C /tmp/fb/root \
+    && mv /tmp/fb/root/opt/firebird /opt/firebird && rm -rf /tmp/fb \
+    && echo /opt/firebird/lib > /etc/ld.so.conf.d/000-firebird5.conf && ldconfig
+ENV FIREBIRD=/opt/firebird
+COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
+WORKDIR /app

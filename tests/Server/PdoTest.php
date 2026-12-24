@@ -55,8 +55,8 @@ final class PdoTest extends TestCase
 
         $rows = $db->query('select id, s, n, char_length(b) as len from t order by id')->fetchAll(\PDO::FETCH_ASSOC);
         self::assertSame([
-            ['ID' => 1, 'S' => 'é☃', 'N' => '12.50', 'LEN' => 9],
-            ['ID' => 2, 'S' => null, 'N' => '-0.05', 'LEN' => 200000],
+            ['ID' => 1, 'S' => 'é☃', 'N' => '12.50', 'LEN' => Server::int64(9)],
+            ['ID' => 2, 'S' => null, 'N' => '-0.05', 'LEN' => Server::int64(200000)],
         ], $rows);
         self::assertSame('blob text', $db->query('select b from t where id = 1')->fetchColumn());
 

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace FirebirdPure;
 
+use FirebirdPure\Wire\Int64;
+
 /**
  * The type of an ARRAY column: its element type and bounds, and the conversion between PHP arrays and the
  * slices of the wire protocol.
@@ -139,7 +141,7 @@ final class ArrayType
     private function sdl(string $element): string
     {
         $literal = static fn (int $v): string => $v >= -128 && $v <= 127 ? "\x09" . \chr($v & 0xFF)
-            : ($v >= -32768 && $v <= 32767 ? "\x0a" . pack('v', $v & 0xFFFF) : "\x0b" . pack('V', $v & 0xFFFFFFFF));
+            : ($v >= -32768 && $v <= 32767 ? "\x0a" . pack('v', $v & 0xFFFF) : "\x0b" . pack('V', $v));
         $sdl = "\x01\x06\x01" . $element . $this->names;
         $n = \count($this->bounds);
         $subscripts = '';
@@ -214,8 +216,16 @@ final class ArrayType
                 unset($v);
             }
         } elseif ($this->kind === self::T_INT || $this->kind === self::T_DOUBLE || $this->kind === self::T_FLOAT) {
-            $format = [self::T_INT => 'J', self::T_DOUBLE => 'E', self::T_FLOAT => 'G'][$this->kind];
-            $values = $raw === '' ? [] : array_values(unpack($format . '*', $raw));
+            if ($this->kind === self::T_INT) {
+                $values = [];
+                // 32-bit PHP: BIGINT elements as decimal strings, as BIGINT columns
+                $big = PHP_INT_SIZE === 4 && $this->type === 16;
+                for ($p = 0, $n = \strlen($raw); $p < $n; $p += 8) {
+                    $values[] = $big ? Int64::text($raw, $p) : Int64::read($raw, $p);
+                }
+            } else {
+                $values = $raw === '' ? [] : array_values(unpack(($this->kind === self::T_DOUBLE ? 'E' : 'G') . '*', $raw));
+            }
         } elseif ($this->kind === self::T_DATETIME) {
             $values = [];
             foreach (str_split(str_pad($raw, $count * $wire, "\0"), $wire) as $v) {
@@ -285,7 +295,7 @@ final class ArrayType
             return $this->conn->putSlice($tr, $this->sdl("\x17"), \count($values), implode('', array_map(static fn (bool $v): string => $v ? "\x01\0\0\0" : "\0\0\0\0", $values)));
         }
         if ($allInt && $this->kind === self::T_INT) {
-            return $this->conn->putSlice($tr, $this->sdl("\x10\x00"), \count($values) * 8, pack('J*', ...$values));
+            return $this->conn->putSlice($tr, $this->sdl("\x10\x00"), \count($values) * 8, implode('', array_map(Int64::write(...), $values)));
         }
         if ($allNumber && ($this->kind === self::T_DOUBLE || $this->kind === self::T_FLOAT)) {
             return $this->conn->putSlice($tr, $this->sdl("\x1b"), \count($values) * 8, pack('E*', ...$values));
