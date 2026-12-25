@@ -79,6 +79,79 @@ final class PdoTest extends TestCase
         }
     }
 
+    /** LOCK_TIMEOUT, with the values and errors of php/php-src#26359 */
+    public function testLockTimeout(): void
+    {
+        $dsn = $this->dsn();
+        $opts = [\PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION] + Server::auth();
+        $a = new PDO($dsn, Server::user(), Server::password(), $opts);
+        self::assertSame(-1, $a->getAttribute(PDO::LOCK_TIMEOUT));
+        $a->exec('create table l (id integer primary key, n integer)');
+        $a->exec('insert into l values (1, 0)');
+        $a->beginTransaction();
+        $a->exec('update l set n = 1 where id = 1');
+
+        // Firebird 2.5 reports the conflict as -901 and counts lock timeouts in whole seconds, sometimes giving up after 1
+        $code = Server::major() >= 3 ? -913 : -901;
+        $b = new PDO($dsn, Server::user(), Server::password(), $opts + [PDO::LOCK_TIMEOUT => 0]);
+        self::assertSame(0, $b->getAttribute(PDO::LOCK_TIMEOUT));
+        $conflict = static function () use ($b): array {
+            $t = microtime(true);
+            try {
+                $b->exec('update l set n = 2 where id = 1');
+                return ['no conflict'];
+            } catch (\PDOException $e) {
+                return [$e->errorInfo[1], (int) round(microtime(true) - $t)];
+            }
+        };
+        self::assertSame([$code, 0], $conflict());
+        self::assertTrue($b->setAttribute(PDO::LOCK_TIMEOUT, 2));
+        [$err, $seconds] = $conflict();
+        self::assertSame($code, $err);
+        self::assertContains($seconds, Server::major() >= 3 ? [2] : [1, 2]);
+
+        $a->rollBack();
+        self::assertTrue($b->setAttribute(PDO::LOCK_TIMEOUT, -1));
+        self::assertSame(1, $b->exec('update l set n = 2 where id = 1'));
+
+        // integers as PDO's own integer attributes take them
+        foreach ([['5', 5], [false, 0], [true, 1]] as [$v, $want]) {
+            self::assertTrue($b->setAttribute(PDO::LOCK_TIMEOUT, $v));
+            self::assertSame($want, $b->getAttribute(PDO::LOCK_TIMEOUT), var_export($v, true));
+        }
+        foreach ([null, 'abc', 1.5, []] as $v) {
+            try {
+                $b->setAttribute(PDO::LOCK_TIMEOUT, $v);
+                self::fail('no TypeError for ' . get_debug_type($v));
+            } catch (\TypeError $e) {
+                self::assertSame('Attribute value must be of type int for selected attribute, ' . get_debug_type($v) . ' given', $e->getMessage());
+            }
+        }
+        foreach ([-2, 32768] as $v) {
+            try {
+                $b->setAttribute(PDO::LOCK_TIMEOUT, $v);
+                self::fail('no ValueError for ' . $v);
+            } catch (\ValueError $e) {
+                self::assertSame('Pdo\Firebird::LOCK_TIMEOUT must be -1 (wait), 0 (no wait) or between 1 and 32767 seconds', $e->getMessage());
+            }
+        }
+        try {
+            new PDO($dsn, Server::user(), Server::password(), $opts + [PDO::LOCK_TIMEOUT => 99999]);
+            self::fail('no ValueError from the constructor');
+        } catch (\ValueError $e) {
+            self::assertStringContainsString('LOCK_TIMEOUT', $e->getMessage());
+        }
+        $b->beginTransaction();
+        try {
+            $b->setAttribute(PDO::LOCK_TIMEOUT, 3);
+            self::fail('changed in a transaction');
+        } catch (\PDOException $e) {
+            self::assertSame('Cannot change lock timeout while a transaction is already open', $e->getMessage());
+        }
+        $b->rollBack();
+        $a = $b = null;
+    }
+
     public function testBasics(): void
     {
         $db = new PDO($this->dsn(), Server::user(), Server::password(), [\PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION] + Server::auth());

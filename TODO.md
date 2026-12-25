@@ -39,12 +39,30 @@
   NEWS for 8.4.30, 8.5.15 and 8.6.2.
   - [ ] Once those are released, run `PdoTest::testBoolIntoSmallint()` with one of them (it expects the fix from those
     versions on) and drop the remark in README.md.
-- [ ] Branch `fix-bool-string` (accept only "true"/"false" as BOOLEAN strings, not prefixes such as "trueish"): one
-  commit on PHP-8.4, pushed to the fork, merges cleanly into the current PHP-8.4; pull request not opened. Still needed on
-  PHP-8.4, 8.5 and 8.6; master compares whole strings since "tree: use zend_string API when possible" (#24330).
+- [ ] Branch `fix-bool-string` (accept only "true"/"false" as BOOLEAN strings, not prefixes such as "trueish"): opened on
+  25 December 2026 as [php/php-src#26526](https://github.com/php/php-src/pull/26526) against PHP-8.4. Needed on PHP-8.4,
+  8.5 and 8.6; master compares whole strings since "tree: use zend_string API when possible" (#24330).
+- [ ] [php/php-src#26359](https://github.com/php/php-src/pull/26359) (`Pdo\Firebird::LOCK_TIMEOUT`, not ours): reviewed
+  on 25 December 2026 with three suggestions. This library has the attribute with the same number (1008); if the pull
+  request is merged with another number or other behaviour, follow it, and compare the two in `PdoTest`.
 
 ## This library
 
 - [ ] The two-phase commit tests sometimes print "could not drop ... lock time-out" when cleaning up (with Linux and
   Windows PHP alike); not a failure.
-- [ ] Roadmap: see "What is not implemented" and "What was not tested" in README.md.
+- [x] `LOCK_TIMEOUT` in `FirebirdPure\PDO`, and nbackup and trace in `Service` (25 December 2026).
+- [ ] Roadmap: see "What is not implemented" and "What was not tested" in README.md, and the next section.
+
+## Roadmap (suggested 25 December 2026)
+
+- [ ] **Non-blocking I/O with Fibers**: an adapter for Revolt (AMPHP) or ReactPHP that suspends the fiber while
+  `Channel` waits for the server, so that one worker can run queries on several connections at once. Something only
+  a driver written in PHP can do; needs an API design first.
+- [ ] **Firebird 6 schemas**: check that `getColumnMeta()` and the ibase field info give the schema name, add a
+  `search_path` connection option, and test both against the 6 snapshot.
+- [ ] **A Doctrine DBAL driver** of this library's own, run against DBAL's functional tests, instead of one scenario
+  through PDO.
+- [ ] **More services**: `nfix` was tested only on a database locked in place, not on a file copy; user mapping
+  (`isc_action_svc_set_mapping` / `drop_mapping`); the nbackup history clean-up of Firebird 5 (`isc_spb_nbk_clean_history`).
+- [ ] **Testing gaps**: PHP on macOS; Windows with `pdo_firebird` and php-firebird loaded beside this library; Symfony,
+  Yii and Doctrine ORM scenarios like the Laravel one.

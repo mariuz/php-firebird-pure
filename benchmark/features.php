@@ -41,10 +41,12 @@ $features = [
     ['area' => 'SQL and types', 'feature' => 'Idle timeouts', 'status' => 'yes', 'note' => 'Firebird 4 and later'],
     ['area' => 'SQL and types', 'feature' => 'Cancelling a running statement', 'status' => 'yes', 'note' => 'from a signal handler (ext-pcntl)'],
     ['area' => 'SQL and types', 'feature' => 'Events (POST_EVENT)', 'status' => 'yes', 'note' => 'needs a second TCP connection to the server'],
-    ['area' => 'SQL and types', 'feature' => 'Services API (backup, restore, users, statistics)', 'status' => 'yes', 'note' => 'nbackup, trace and limbo transactions not tested'],
+    ['area' => 'SQL and types', 'feature' => 'Services API (backup, restore, users, statistics, limbo)', 'status' => 'yes', 'note' => 'backups also to and from this computer'],
+    ['area' => 'SQL and types', 'feature' => 'nbackup and trace sessions (Services API)', 'status' => 'yes', 'note' => 'nbackup GUIDs, in-place restore and fixup on Firebird 4 and later'],
     // ---------------------------------------------------------------- APIs
     ['area' => 'PHP APIs', 'feature' => 'PDO style (FirebirdPure\\PDO), compared with pdo_firebird', 'status' => 'yes', 'note' => '133 checks equal'],
     ['area' => 'PHP APIs', 'feature' => 'PDO::FETCH_LAZY, ATTR_STATEMENT_CLASS', 'status' => 'yes', 'note' => 'compared with pdo_firebird; the row class is FirebirdPure\\PDORow'],
+    ['area' => 'PHP APIs', 'feature' => 'LOCK_TIMEOUT (NO WAIT, lock timeout) in the PDO style', 'status' => 'yes', 'note' => 'as proposed for pdo_firebird in php/php-src#26359, not merged yet'],
     ['area' => 'PHP APIs', 'feature' => 'Persistent connections', 'status' => 'yes', 'note' => 'PDO ATTR_PERSISTENT and ibase_pconnect with the ibase.*_persistent settings, compared with pdo_firebird and php-firebird; kept for the life of the PHP process'],
     ['area' => 'PHP APIs', 'feature' => 'ibase_* / fbird_* functions, compared with php-firebird', 'status' => 'yes', 'note' => 'all functions and ibase.* settings; handles are objects'],
     ['area' => 'PHP APIs', 'feature' => 'firebird_* functions, usable next to php-firebird', 'status' => 'yes', 'note' => 'same functions as ibase_*; tested side by side with the extension'],

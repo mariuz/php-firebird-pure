@@ -74,7 +74,7 @@ value for value and type for type. That covers:
 - `rowCount`, `columnCount`, `getColumnMeta`, `closeCursor`;
 - autocommit, `beginTransaction`, `commit`, `rollBack`, `inTransaction`;
 - the three isolation levels of `Pdo\Firebird` (`TRANSACTION_ISOLATION_LEVEL` with `READ_COMMITTED`,
-  `REPEATABLE_READ`, `SERIALIZABLE`) and `WRITABLE_TRANSACTION`;
+  `REPEATABLE_READ`, `SERIALIZABLE`) and `WRITABLE_TRANSACTION`; `LOCK_TIMEOUT` (see below);
 - `ATTR_DATE_FORMAT`, `ATTR_TIME_FORMAT`, `ATTR_TIMESTAMP_FORMAT`, `ATTR_CASE`, `ATTR_ORACLE_NULLS`,
   `ATTR_STRINGIFY_FETCHES`, `ATTR_DEFAULT_FETCH_MODE`, `ATTR_FETCH_TABLE_NAMES`;
 - error modes, `errorCode`, `errorInfo` (SQLSTATE, Firebird SQLCODE, message) and exception codes;
@@ -95,6 +95,11 @@ value for value and type for type. That covers:
   client library. `lastInsertId()` fails with `IM001`, as it does in `pdo_firebird`.
 - With `ATTR_AUTOCOMMIT` switched off, this class starts a transaction when the first statement needs one.
   `pdo_firebird` has none until `beginTransaction()` is called.
+- `LOCK_TIMEOUT` (1008) says what a transaction does on a lock conflict: `-1` waits (the default), `0` fails at once
+  (NO WAIT), 1 to 32767 waits that many seconds. It takes the values, the number and the error messages of
+  php/php-src#26359, which adds it to `pdo_firebird` and was not merged when this was written; until it is, `Pdo\Firebird`
+  has no such constant, so use `FirebirdPure\PDO::LOCK_TIMEOUT`. As there, a change applies to the next transaction and is
+  refused inside `beginTransaction()`. Tested against Firebird 2.5, 3, 4 and 5.
 - `ARRAY` columns are read and written as PHP arrays, see [Arrays](#low-level-api). `pdo_firebird`
   cannot write them ("Cannot bind to array field") and returned `null` for a stored one.
 - Scrollable cursors work here with Firebird 5 and later: `prepare($sql, [PDO::ATTR_CURSOR => PDO::CURSOR_SCROLL])`, then
@@ -364,11 +369,30 @@ $s->addUser('ANN', $password, 'Ann');  $s->modifyUser(...);  $s->deleteUser('ANN
 $s->statistics('/data/shop.fdb');                              // gstat; also validateOnline(), repair(), sweep()
 $s->shutdown('/data/shop.fdb');  $s->online('/data/shop.fdb'); // also sweep interval, page buffers, read-only, ...
 $s->serverVersion();  $s->databases();  $s->log();
+$s->nbackup('/data/shop.fdb', '/backup/shop.nbk0', 0);         // nbackup: level 0, then 1, 2, ...
+$s->nrestore('/data/copy.fdb', ['/backup/shop.nbk0', '/backup/shop.nbk1']);
 ```
 
 Each method waits for the end and throws when the server reports an error. `backup()`, `restore()` and `log()` take a callback
-that gets the output while the work goes on. `start()` and `output()` run the actions that have no method of their own
-(nbackup, trace, user mapping); these were not tested.
+that gets the output while the work goes on.
+
+`nbackup()` also takes `Service::NBK_NO_TRIGGERS`, `-direct on|off`, and on Firebird 4 and later the GUID of an earlier backup
+(from `RDB$BACKUP_HISTORY`) in place of the level. On Firebird 4 and later `nrestore()` with `Service::NBK_IN_PLACE` applies
+increments to an existing database, and `nfix()` (`nbackup -fixup`) unlocks a database left by `ALTER DATABASE BEGIN BACKUP`.
+Tested against Firebird 2.5, 3, 4 and 5; the newer options against 4 and 5.
+
+A trace session reports what the server does, as `fbtracemgr` does:
+
+```php
+$id = $s->traceStart("database\n{\n enabled = true\n log_statement_finish = true\n time_threshold = 0\n}", 'mine');
+foreach ($s->output() as $text) { echo $text; }     // waits for more until the session stops
+// on another Service connection:
+$admin->traceList();  $admin->traceSuspend($id);  $admin->traceResume($id);  $admin->traceStop($id);
+```
+
+The configuration is the text of a section of `fbtrace.conf` (Firebird 2.5 has its own syntax, `<database> ... </database>`).
+Closing the connection that started a session ends it. Tested against Firebird 2.5, 3, 4 and 5. `start()` and `output()`
+run the actions that have no method of their own (user mapping, for example); these were not tested.
 
 **Transactions over several databases.** `FirebirdPure\DistributedTransaction` starts a transaction on each connection and
 commits them in two phases, as `isc_start_multiple()` of fbclient does:

@@ -25,6 +25,12 @@ class PDO extends \PDO
     public const REPEATABLE_READ = 1005;
     public const SERIALIZABLE = 1006;
     public const WRITABLE_TRANSACTION = 1007;
+    /**
+     * What a transaction does on a lock conflict: -1 waits (the default), 0 fails at once (NO WAIT),
+     * 1 to 32767 waits that many seconds (LOCK TIMEOUT). The number is the one php/php-src#26359 gives
+     * Pdo\Firebird::LOCK_TIMEOUT; that pull request was not merged when this was written.
+     */
+    public const LOCK_TIMEOUT = 1008;
 
     private ?Connection $conn = null;
     /** Current transaction handle, 0 when none is active */
@@ -41,6 +47,7 @@ class PDO extends \PDO
     private bool $fetchTableNames = false;
     private int $isolation = self::REPEATABLE_READ;
     private bool $writable = true;
+    private int $lockTimeout = -1;
     private ?string $dateFormat = null;
     private ?string $timeFormat = null;
     private ?string $timestampFormat = null;
@@ -96,6 +103,9 @@ class PDO extends \PDO
         if (!\in_array($level, [self::READ_COMMITTED, self::REPEATABLE_READ, self::SERIALIZABLE], true)) {
             throw new \ValueError('Pdo\Firebird::TRANSACTION_ISOLATION_LEVEL must be a valid transaction isolation level '
                 . '(Pdo\Firebird::READ_COMMITTED, Pdo\Firebird::REPEATABLE_READ, or Pdo\Firebird::SERIALIZABLE)');
+        }
+        if (\array_key_exists(self::LOCK_TIMEOUT, $options)) {
+            $this->lockTimeout = self::lockTimeout($options[self::LOCK_TIMEOUT]);
         }
         $persistent = $options[\PDO::ATTR_PERSISTENT] ?? false;
         try {
@@ -166,9 +176,36 @@ class PDO extends \PDO
     {
         $tpb = \chr(Connection::TPB_VERSION3) . \chr($this->writable ? Connection::TPB_WRITE : Connection::TPB_READ);
         if ($forAutoCommit || $this->isolation === self::READ_COMMITTED) {
-            return $tpb . \chr(Connection::TPB_READ_COMMITTED) . \chr(Connection::TPB_REC_VERSION);
+            $tpb .= \chr(Connection::TPB_READ_COMMITTED) . \chr(Connection::TPB_REC_VERSION);
+        } else {
+            $tpb .= \chr($this->isolation === self::SERIALIZABLE ? Connection::TPB_CONSISTENCY : Connection::TPB_CONCURRENCY);
         }
-        return $tpb . \chr($this->isolation === self::SERIALIZABLE ? Connection::TPB_CONSISTENCY : Connection::TPB_CONCURRENCY);
+        // lock resolution, as in php/php-src#26359; the server refuses a lock timeout together with NO WAIT
+        if ($this->lockTimeout === 0) {
+            return $tpb . \chr(Connection::TPB_NOWAIT);
+        }
+        $tpb .= \chr(Connection::TPB_WAIT);
+        if ($this->lockTimeout > 0) {
+            $tpb .= \chr(Connection::TPB_LOCK_TIMEOUT) . \chr(4) . pack('V', $this->lockTimeout);
+        }
+        return $tpb;
+    }
+
+    /** Checks a value of LOCK_TIMEOUT: an integer as PDO's own integer attributes take it, from -1 to 32767. */
+    private static function lockTimeout(mixed $value): int
+    {
+        if (\is_bool($value)) {
+            $value = (int) $value;
+        } elseif (\is_string($value) && is_numeric($value) && (string) (int) $value === trim($value)) {
+            $value = (int) $value;
+        }
+        if (!\is_int($value)) {
+            throw new \TypeError('Attribute value must be of type int for selected attribute, ' . get_debug_type($value) . ' given');
+        }
+        if ($value < -1 || $value > 32767) {
+            throw new \ValueError('Pdo\Firebird::LOCK_TIMEOUT must be -1 (wait), 0 (no wait) or between 1 and 32767 seconds');
+        }
+        return $value;
     }
 
     /**
@@ -484,6 +521,25 @@ class PDO extends \PDO
                     $this->writable = $value;
                 }
                 return true;
+            case self::LOCK_TIMEOUT:
+                $value = self::lockTimeout($value);
+                if ($this->manualTx) {
+                    throw PDOException::plain('Cannot change lock timeout while a transaction is already open');
+                }
+                if ($value !== $this->lockTimeout) {
+                    try {
+                        if ($this->tr !== 0) {
+                            // as for WRITABLE_TRANSACTION: the next statement starts a transaction with the new setting
+                            $tr = $this->tr;
+                            $this->tr = 0;
+                            $this->conn->commit($tr);
+                        }
+                    } catch (FirebirdException $e) {
+                        return $this->raise($e);
+                    }
+                    $this->lockTimeout = $value;
+                }
+                return true;
         }
         return false;
     }
@@ -529,6 +585,8 @@ class PDO extends \PDO
                 return $this->isolation;
             case self::WRITABLE_TRANSACTION:
                 return $this->writable;
+            case self::LOCK_TIMEOUT:
+                return $this->lockTimeout;
         }
         $this->error = ['IM001', null, null];
         if ($this->errMode === \PDO::ERRMODE_EXCEPTION) {

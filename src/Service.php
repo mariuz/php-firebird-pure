@@ -51,6 +51,11 @@ final class Service
     public const MODE_SINGLE = 2;
     public const MODE_FULL = 3;
 
+    /** nbackup(): do not run the database triggers on the connection nbackup makes */
+    public const NBK_NO_TRIGGERS = 0x01;
+    /** nrestore(), Firebird 4 and later: apply the files to the database itself, which must exist */
+    public const NBK_IN_PLACE = 0x02;
+
     // isc_action_svc_*
     private const ACTION_BACKUP = 1;
     private const ACTION_RESTORE = 2;
@@ -63,6 +68,14 @@ final class Service
     private const ACTION_LOG = 12;
     private const ACTION_DISPLAY_USERS = 29;
     private const ACTION_VALIDATE = 30;
+    private const ACTION_NBAK = 20;
+    private const ACTION_NREST = 21;
+    private const ACTION_TRACE_START = 22;
+    private const ACTION_TRACE_STOP = 23;
+    private const ACTION_TRACE_SUSPEND = 24;
+    private const ACTION_TRACE_RESUME = 25;
+    private const ACTION_TRACE_LIST = 26;
+    private const ACTION_NFIX = 31;
     // isc_info_svc_*
     private const INFO_DATABASES = 50;
     private const INFO_SERVER_VERSION = 55;
@@ -86,6 +99,8 @@ final class Service
     private Connection $conn;
     /** The last action failed; see start() and query() */
     private bool $failed = false;
+    /** Output already read that output() hands out first; see traceStart() */
+    private string $pending = '';
 
     /** @param array<string,mixed> $options host, port, user, password, role and the wire options of Connection */
     public function __construct(array $options)
@@ -165,7 +180,14 @@ final class Service
      */
     public function output(): \Generator
     {
-        return $this->read(self::INFO_TO_EOF, null);
+        if ($this->pending !== '') {
+            $part = $this->pending;
+            $this->pending = '';
+            yield $part;
+        }
+        foreach ($this->read(self::INFO_TO_EOF, null) as $part) {
+            yield $part;
+        }
     }
 
     /**
@@ -332,6 +354,119 @@ final class Service
             throw new \RuntimeException("Cannot open '$file'");
         }
         return $f;
+    }
+
+    // ------------------------------------------------------------------ nbackup
+
+    /**
+     * An nbackup of a database to a file on the server: level 0 copies all pages, level N the pages changed since
+     * the last backup of level N-1. With $guid (Firebird 4 and later), the pages changed since the backup with
+     * that GUID in RDB$BACKUP_HISTORY, and $level is not sent.
+     *
+     * @param int       $options NBK_NO_TRIGGERS
+     * @param bool|null $direct  true or false: whether nbackup bypasses the operating system's cache (-direct on|off)
+     */
+    public function nbackup(string $database, string $file, int $level = 0, int $options = 0, ?bool $direct = null, ?string $guid = null): void
+    {
+        $this->run(self::ACTION_NBAK, self::text(self::SPB_DBNAME, $database) . self::text(6, $file)
+            . ($guid !== null ? self::text(8, $guid) : self::int(5, $level))
+            . ($direct !== null ? self::text(7, $direct ? 'ON' : 'OFF') : '')
+            . ($options !== 0 ? self::int(self::SPB_OPTIONS, $options) : ''));
+    }
+
+    /**
+     * Restore a database from nbackup files on the server: the level 0 file first, then the others in order.
+     * With NBK_IN_PLACE (Firebird 4 and later), $files are only the increments, applied to the existing database.
+     *
+     * @param string|list<string> $files
+     * @param int                 $options NBK_IN_PLACE
+     */
+    public function nrestore(string $database, string|array $files, int $options = 0): void
+    {
+        $args = self::text(self::SPB_DBNAME, $database);
+        foreach ((array) $files as $file) {
+            $args .= self::text(6, $file);
+        }
+        $this->run(self::ACTION_NREST, $args . ($options !== 0 ? self::int(self::SPB_OPTIONS, $options) : ''));
+    }
+
+    /**
+     * nbackup -fixup (Firebird 4 and later): make a copy of a database that was taken while it was locked
+     * with ALTER DATABASE BEGIN BACKUP usable on its own.
+     */
+    public function nfix(string $database): void
+    {
+        $this->run(self::ACTION_NFIX, self::text(self::SPB_DBNAME, $database));
+    }
+
+    // ------------------------------------------------------------------ trace
+
+    /**
+     * Start a user trace session and return its ID. The session runs until traceStop() is called on another
+     * service connection, or this one is closed; read what it logs with output(), which waits for more until then.
+     *
+     * $config is the text of a trace configuration, as in fbtrace.conf; for Firebird 3 and later, for example
+     * "database { enabled = true\n log_statement_finish = true }".
+     */
+    public function traceStart(string $config, ?string $name = null): int
+    {
+        $this->start(self::ACTION_TRACE_START, ($name !== null ? self::text(2, $name) : '') . self::text(3, $config));
+        $text = '';
+        foreach ($this->read(self::INFO_TO_EOF, null) as $part) {
+            $text .= $part;
+            if (preg_match('/Trace session ID (\d+) started\r?\n?/', $text, $m, PREG_OFFSET_CAPTURE)) {
+                $this->pending = substr($text, $m[0][1] + \strlen($m[0][0]));
+                return (int) $m[1][0];
+            }
+        }
+        // the server reports a bad configuration, or that no trace plugin is loaded, as output
+        throw new FirebirdException('The trace session did not start' . (trim($text) !== '' ? ': ' . trim($text) : ''));
+    }
+
+    public function traceStop(int $id): void
+    {
+        $this->traceAction(self::ACTION_TRACE_STOP, $id, 'stopped');
+    }
+
+    /** Stop logging, keeping the session. */
+    public function traceSuspend(int $id): void
+    {
+        $this->traceAction(self::ACTION_TRACE_SUSPEND, $id, 'paused');
+    }
+
+    public function traceResume(int $id): void
+    {
+        $this->traceAction(self::ACTION_TRACE_RESUME, $id, 'resumed');
+    }
+
+    private function traceAction(int $action, int $id, string $done): void
+    {
+        $text = $this->run($action, self::int(1, $id));
+        if (!preg_match("/Trace session ID $id $done/", $text)) {
+            // the server reports an unknown session, or one of another user, as output
+            throw new FirebirdException(trim($text) !== '' ? trim($text) : "Trace session ID $id was not $done");
+        }
+    }
+
+    /**
+     * The trace sessions this user may see (all of them for an administrator), with what the server tells of
+     * each: id, name, user, date, flags (such as "active", "trace", "log full") and more on some versions.
+     *
+     * @return list<array<string,mixed>>
+     */
+    public function traceList(): array
+    {
+        $sessions = [];
+        $i = -1;
+        foreach (preg_split('/\r?\n/', $this->run(self::ACTION_TRACE_LIST, '')) as $line) {
+            if (preg_match('/^\s*Session ID:\s*(\d+)/', $line, $m)) {
+                $sessions[++$i] = ['id' => (int) $m[1]];
+            } elseif ($i >= 0 && preg_match('/^\s+([\w ]+?):\s*(.*?)\s*$/', $line, $m)) {
+                $key = strtolower($m[1]);
+                $sessions[$i][$key] = $key === 'flags' ? preg_split('/\s*,\s*/', $m[2], -1, PREG_SPLIT_NO_EMPTY) : $m[2];
+            }
+        }
+        return $sessions;
     }
 
     // ------------------------------------------------------------------ users

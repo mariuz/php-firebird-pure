@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **`LOCK_TIMEOUT`** in `FirebirdPure\PDO` (1008): `-1` waits on a lock conflict, `0` fails at once (NO WAIT), 1 to
+  32767 waits that many seconds. It follows php/php-src#26359, which adds the attribute to `pdo_firebird` and is not
+  merged yet: the same number, values and errors. Transactions of this class now say `WAIT` in their parameter block,
+  which was the server's default already.
+- **nbackup and trace** in `FirebirdPure\Service`: `nbackup()`, `nrestore()`, `nfix()`, and `traceStart()`,
+  `traceStop()`, `traceSuspend()`, `traceResume()`, `traceList()`. `output()` hands out the trace log. Tested against
+  Firebird 2.5, 3, 4 and 5 (the GUID backups, in-place restores and `nfix()` of Firebird 4 against 4 and 5).
 - **PHP on Windows**: the suite passes with the windows.php.net builds of PHP 8.6.1 and 8.1.34 (x64) against Firebird
   5.0.4 in Docker; nothing in the library needed changing. The tests that started PHP with a POSIX shell command line
   (an environment variable before the command, `/dev/null`) now pass an argument list and an environment, and the test of a

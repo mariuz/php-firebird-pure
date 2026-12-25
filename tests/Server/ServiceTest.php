@@ -274,6 +274,156 @@ final class ServiceTest extends TestCase
         $s->close();
     }
 
+    public function testNbackup(): void
+    {
+        $s = self::service();
+        $this->made[] = $db = Server::createDatabase('svc5');
+        $run = static function (string $db, string $sql): array {
+            $c = new Connection(Server::options($db));
+            $tr = $c->startTransaction();
+            $st = $c->prepare($tr, $sql);
+            $st->execute($tr);
+            $rows = [];
+            while ($st->type === \FirebirdPure\Statement::TYPE_SELECT && ($row = $st->fetch()) !== null) {
+                $rows[] = $row;
+            }
+            $st->free();
+            $c->commit($tr);
+            $c->close();
+            return $rows;
+        };
+        $count = static fn (string $db): int => (int) $run($db, 'select count(*) from n')[0][0];
+        $run($db, 'create table n (i integer)');
+        $run($db, 'execute block as declare i integer = 0; begin while (i < 1000) do begin insert into n values (:i); i = i + 1; end end');
+
+        $f0 = $this->newPath('.nbk0');
+        $s->nbackup($db, $f0, 0, Service::NBK_NO_TRIGGERS);
+        $run($db, 'execute block as declare i integer = 0; begin while (i < 500) do begin insert into n values (:i); i = i + 1; end end');
+        $f1 = $this->newPath('.nbk1');
+        $s->nbackup($db, $f1, 1, 0, false);
+        $levels = array_map(static fn (array $r): int => (int) $r[0], $run($db, 'select rdb$backup_level from rdb$backup_history order by rdb$backup_id'));
+        self::assertSame([0, 1], $levels);
+
+        $this->made[] = $only0 = $this->newPath();
+        $s->nrestore($only0, $f0);
+        self::assertSame(1000, $count($only0));
+        $this->made[] = $both = $this->newPath();
+        $s->nrestore($both, [$f0, $f1]);
+        self::assertSame(1500, $count($both));
+
+        try {
+            $s->nbackup($db, $this->newPath('.nbk'), 3);
+            self::fail('a level 3 backup without a level 2');
+        } catch (FirebirdException $e) {
+            self::assertNotSame('', $e->getMessage());
+        }
+
+        if (Server::major() >= 4) {
+            // since the backup with this GUID, and applied to an existing database
+            $guid = $run($db, 'select rdb$guid from rdb$backup_history where rdb$backup_level = 0')[0][0];
+            $run($db, 'execute block as declare i integer = 0; begin while (i < 250) do begin insert into n values (:i); i = i + 1; end end');
+            $fg = $this->newPath('.nbkg');
+            $s->nbackup($db, $fg, 0, 0, null, $guid);
+            $this->made[] = $byGuid = $this->newPath();
+            $s->nrestore($byGuid, [$f0, $fg]);
+            self::assertSame(1750, $count($byGuid));
+            $s->nrestore($only0, [$fg], Service::NBK_IN_PLACE);
+            self::assertSame(1750, $count($only0));
+
+            // a database left locked by ALTER DATABASE BEGIN BACKUP, as a file copy of it would be
+            $this->made[] = $locked = $this->newPath();
+            $s->nrestore($locked, $f0);
+            $run($locked, 'alter database begin backup');
+            self::assertSame(1, (int) $run($locked, 'select mon$backup_state from mon$database')[0][0]);
+            $s->nfix($locked);
+            self::assertSame(0, (int) $run($locked, 'select mon$backup_state from mon$database')[0][0]);
+            self::assertSame(1000, $count($locked));
+        }
+        $s->close();
+    }
+
+    public function testTrace(): void
+    {
+        $config = Server::major() >= 3
+            ? "database\n{\n  enabled = true\n  log_statement_finish = true\n  time_threshold = 0\n}\n"
+            : "<database>\n  enabled true\n  log_statement_finish true\n  time_threshold 0\n</database>\n";
+        $tracer = self::service();
+        $id = $tracer->traceStart($config, 'fbpure test');
+        self::assertGreaterThan(0, $id);
+
+        $s = self::service();
+        $find = static function () use ($s, $id): ?array {
+            foreach ($s->traceList() as $session) {
+                if ($session['id'] === $id) {
+                    return $session;
+                }
+            }
+            return null;
+        };
+        $session = $find();
+        self::assertNotNull($session);
+        self::assertSame('fbpure test', $session['name']);
+        self::assertSame(strtoupper(Server::user()), $session['user']);
+        self::assertContains('active', $session['flags']);
+        $s->traceSuspend($id);
+        self::assertContains('suspend', $find()['flags']);
+        $s->traceResume($id);
+        self::assertContains('active', $find()['flags']);
+
+        $c = new Connection(Server::options(self::$db));
+        $tr = $c->startTransaction();
+        $st = $c->prepare($tr, "select 'fbpure-trace-marker' from rdb\$database");
+        $st->execute($tr);
+        $st->fetch();
+        $st->free();
+        $c->commit($tr);
+        $c->close();
+
+        // output() waits for more until the session stops: read until the statement shows up
+        $log = '';
+        $until = microtime(true) + 20;
+        foreach ($tracer->output() as $part) {
+            $log .= $part;
+            if (str_contains($log, 'fbpure-trace-marker') || microtime(true) > $until) {
+                break;
+            }
+        }
+        self::assertStringContainsString('fbpure-trace-marker', $log, \strlen($log) . ' bytes of log');
+        $s->traceStop($id);
+        foreach ($tracer->output() as $part) {
+            // the rest, until the session has stopped
+        }
+        self::assertNull($find());
+
+        try {
+            $s->traceStop($id);
+            self::fail('stopped a session twice');
+        } catch (FirebirdException $e) {
+            self::assertStringContainsString((string) $id, $e->getMessage());
+        }
+
+        // closing the connection that started a session ends it
+        $other = self::service();
+        $id2 = $other->traceStart($config);
+        self::assertNotNull($find2 = (static function () use ($s, $id2): ?array {
+            foreach ($s->traceList() as $session) {
+                if ($session['id'] === $id2) {
+                    return $session;
+                }
+            }
+            return null;
+        })());
+        $other->close();
+        $gone = false;
+        for ($i = 0; $i < 50 && !$gone; $i++) {
+            usleep(100000);
+            $gone = !\in_array($id2, array_column($s->traceList(), 'id'), true);
+        }
+        self::assertTrue($gone, 'the session outlived its connection');
+        $tracer->close();
+        $s->close();
+    }
+
     public function testLog(): void
     {
         $s = self::service();
