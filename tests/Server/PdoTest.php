@@ -65,10 +65,15 @@ final class PdoTest extends TestCase
             $ext = new \PDO($dsn, Server::user(), Server::password(), [\PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION]);
             $st = $ext->prepare('insert into b values (?)');
             $st->bindValue(1, true, \PDO::PARAM_BOOL);
+            // fixed in php-src (php/php-src#26449) for PHP 8.4.30, 8.5.15 and 8.6.2
+            $fixed = PHP_VERSION_ID >= 80700 || (PHP_VERSION_ID >= 80602 && PHP_VERSION_ID < 80700)
+                || (PHP_VERSION_ID >= 80515 && PHP_VERSION_ID < 80600) || (PHP_VERSION_ID >= 80430 && PHP_VERSION_ID < 80500);
             try {
                 $st->execute();
-                self::fail('pdo_firebird takes it now: update the README');
+                self::assertTrue($fixed, 'pdo_firebird takes it before the versions with the fix: update the test and the README');
+                self::assertSame([1, 0, 1], array_map('intval', $db->query('select s from b')->fetchAll(\PDO::FETCH_COLUMN)));
             } catch (\PDOException $e) {
+                self::assertFalse($fixed, 'pdo_firebird still refuses it: ' . $e->getMessage());
                 self::assertStringContainsString('Binding arrays/objects is not supported', $e->getMessage());
             }
         }

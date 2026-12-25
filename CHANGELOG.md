@@ -6,6 +6,9 @@
   5.0.4 in Docker; nothing in the library needed changing. The tests that started PHP with a POSIX shell command line
   (an environment variable before the command, `/dev/null`) now pass an argument list and an environment, and the test of a
   failed event connection no longer assumes that the server is not on `127.0.0.1`. The README says how to run them.
+- The Firebird bugs with large arrays (FirebirdSQL/firebird#9490) and stale prepare flags (#9491) are fixed in the
+  snapshots 6.0.0.2619 and 5.0.5.2079; the README says so. The `pdo_firebird` refusal of `PDO::PARAM_BOOL` for columns that
+  are not `BOOLEAN` is fixed in PHP 8.4.30, 8.5.15 and 8.6.2 (php/php-src#26449), which `PdoTest` now expects.
 
 ## 0.7.0 (24 December 2026)
 

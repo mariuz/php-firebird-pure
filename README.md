@@ -107,7 +107,9 @@ value for value and type for type. That covers:
   of PHP 8.6 gives the three lines of fbclient's version report there, one of them about fbclient itself. Code that reads a
   version number from it, as the DBAL platform of `satag/doctrine-firebird-driver` does, can decide differently.
 - A PHP `bool` bound with `PDO::PARAM_BOOL` to a column that is not `BOOLEAN` (a `SMALLINT`, say) is stored as 1 or 0.
-  `pdo_firebird` refuses it with "Binding arrays/objects is not supported".
+  `pdo_firebird` refuses it with "Binding arrays/objects is not supported" up to PHP 8.4.29, 8.5.14 and 8.6.1; the fix
+  ([php/php-src#26449](https://github.com/php/php-src/pull/26449)) is in 8.4.30, 8.5.15 and 8.6.2, which were not out on
+  25 December 2026, so it was not tested with them.
 - `FirebirdPure\PDO::connect()`, the factory of PHP 8.4, returns an object of this class. On `\PDO` it would return
   `pdo_firebird`'s `Pdo\Firebird`.
 - Message texts come from a table built into this library (Firebird 5.0.4 texts, plus codes that are new in
@@ -408,10 +410,11 @@ $st->execute($tr, [1, [5, 0, 3, 1, 1, 0, 0, 2, 4, 4, 6, 9], [['1.50', 2, 3], [4,
 - Each array takes a round trip, and the first one of a prepared statement another to look up its type in the system tables. With
   `$st->fetchArrays = false` you get `BlobId` objects, which `$st->readArray($column, $id)` reads.
 - Arrays work through views and derived tables. Firebird itself refuses them in `UNION` and `COALESCE`. Batches refuse arrays.
-- **The snapshots of Firebird 6 (6.0.0.2611) and 5.0.5 (5.0.5.2064) cannot read arrays with more than 360 bytes of
+- **Some snapshots of Firebird 6 and 5.0.5 (6.0.0.2611, 5.0.5.2064) cannot read arrays with more than 360 bytes of
   data** (90 integers; a little less with several dimensions): they store them, and then answer "null or invalid array"
-  to every client, the C library included. It is a server regression from November 2026, also on Firebird's 4.0 branch;
-  the released 5.0.4 and older are fine. Reported as [FirebirdSQL/firebird#9490](https://github.com/FirebirdSQL/firebird/issues/9490).
+  to every client, the C library included. It was a server regression from November 2026, also on Firebird's 4.0 branch;
+  the released 5.0.4 and older are fine. Reported as [FirebirdSQL/firebird#9490](https://github.com/FirebirdSQL/firebird/issues/9490)
+  and fixed: the snapshots 6.0.0.2619 and 5.0.5.2079 read them (25 December 2026). No release has the fix yet.
 
 **Batches** (Firebird 4 and later). One statement for many rows, sent together and run in one go:
 
@@ -592,7 +595,7 @@ $conn = \Doctrine\DBAL\DriverManager::getConnection(['driverClass' => PureFirebi
 
 The package's platforms for Firebird 3 to 5 fail to create tables on both drivers ("conversion error from string
 "1""); its generic platform, which `'serverVersion' => '2.5'` selects, works. DBAL binds its boolean type with
-`PDO::PARAM_BOOL`, which `pdo_firebird` refuses for a column that is not `BOOLEAN` and this library takes (see
+`PDO::PARAM_BOOL`, which `pdo_firebird` before PHP 8.4.30, 8.5.15 and 8.6.2 refuses for a column that is not `BOOLEAN` and this library takes (see
 [Differences from pdo_firebird](#differences-from-pdo_firebird)). `lastInsertId()` fails on both.
 
 ## What is not implemented
@@ -688,15 +691,17 @@ Earlier on 21 December 2026, after protocol 20 was added: the 73 tests pass with
 5.0.4 and 6.0.0.2610 (snapshot), and with PHP 8.1.34 and 8.3.38 against Firebird 6. The wider matrix below is from
 20 December, with the 69 tests of that day (before protocol 20).
 
-Firebird 6 snapshot 6.0.0.2610 has a server bug that these tests can run into: the server reuses its request blocks without
+Firebird 6 snapshots up to 6.0.0.2611 have a server bug that these tests can run into: the server reuses its request blocks without
 clearing the new prepare flags, and connections with protocol 19 or lower never send them. So after any client has prepared
 with `PREPARE_REQUIRE_SEMICOLON` (isql's `SET AUTOTERM`, or these tests), a prepare from an older client may get that flag. In
 a test here, 1,000 of 1,000 prepares of `execute procedure p` over protocol 19 then failed with "Unexpected end of command".
 This driver's protocol 20 connections always send the flags and are not affected; with `maxProtocol` below 20 they are. The
 tests here were run on a freshly started Firebird 6 server, one suite at a time. The same server also reports nonsense line
 and column numbers when a string is left open with that flag.
-A reproduction with only Firebird's own isql and a draft report for the Firebird project are in
-[upstream/firebird6-stale-prepare-flags](upstream/firebird6-stale-prepare-flags/ISSUE.md); it has not been filed yet.
+A reproduction with only Firebird's own isql is in
+[upstream/firebird6-stale-prepare-flags](upstream/firebird6-stale-prepare-flags/ISSUE.md). Reported as
+[FirebirdSQL/firebird#9491](https://github.com/FirebirdSQL/firebird/issues/9491) and fixed: against the snapshot 6.0.0.2619
+none of the 1,400 prepares of isql 5 failed, in 7 runs of 200 (25 December 2026).
 
 Result on 20 December 2026: the 69 tests pass with PHP 8.1.34, 8.2.37, 8.3.38, 8.4.29, 8.5.14 and 8.6.1, each against
 Firebird 3.0.14, 4.0.7, 5.0.4 and 6.0.0.2610 (snapshot), all with `WireCrypt = Required`. With PHP 8.6.1 they also pass

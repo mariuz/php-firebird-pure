@@ -9,8 +9,8 @@
   [upstream/large-arrays/ISSUE.md](upstream/large-arrays/ISSUE.md); fixed upstream and closed the same day. On 25 December
   2026 `bash upstream/large-arrays/repro.sh` read the `INTEGER[91]` array on the snapshots 6.0.0.2619 and 5.0.5.2079,
   through isql 6 and isql 5.
-  - [ ] Update the note in README.md ("Arrays") and the skip in `ArrayTest::testLargeArray()`: the fix is in the
-    snapshots, not yet in a release.
+  - [x] README.md ("Arrays") updated on 25 December 2026. The skip in `ArrayTest::testLargeArray()` stays for the
+    snapshots without the fix; no release has it yet.
 
 - [x] **Firebird 6: stale prepare flags for clients with protocol < 20.** The server could apply
   `PREPARE_REQUIRE_SEMICOLON` left over from another connection to the prepares of older clients, so their statements
@@ -19,7 +19,7 @@
   [upstream/firebird6-stale-prepare-flags/ISSUE.md](upstream/firebird6-stale-prepare-flags/ISSUE.md); closed as completed
   the same day. On 25 December 2026 `bash upstream/firebird6-stale-prepare-flags/repro.sh` against 6.0.0.2619: 0 of 200
   prepares of isql 5 failed in every round.
-  - [ ] Update the note in README.md ("Firebird 6 snapshot 6.0.0.2610 has a server bug ...").
+  - [x] README.md updated on 25 December 2026.
 
 ## php-firebird (pull requests, all merged)
 
@@ -34,11 +34,14 @@
 
 ## pdo_firebird (php-src)
 
-- [ ] `PDO::PARAM_BOOL` into a column that is not `BOOLEAN` fails with "Binding arrays/objects is not supported"
-  (`IS_TRUE`/`IS_FALSE` fall into `default:` in `firebird_statement.c`). This library stores 1 or 0;
-  `PdoTest::testBoolIntoSmallint()` records the difference. No fix written yet.
-- [ ] Branch `fix-bool-string` (accept only "true"/"false" as BOOLEAN strings, not prefixes): committed, pull request
-  not opened.
+- [x] `PDO::PARAM_BOOL` into a column that is not `BOOLEAN` failed with "Binding arrays/objects is not supported".
+  Fixed by [php/php-src#26449](https://github.com/php/php-src/pull/26449), merged into PHP-8.4, 8.5, 8.6 and master; in
+  NEWS for 8.4.30, 8.5.15 and 8.6.2.
+  - [ ] Once those are released, run `PdoTest::testBoolIntoSmallint()` with one of them (it expects the fix from those
+    versions on) and drop the remark in README.md.
+- [ ] Branch `fix-bool-string` (accept only "true"/"false" as BOOLEAN strings, not prefixes such as "trueish"): one
+  commit on PHP-8.4, pushed to the fork, merges cleanly into the current PHP-8.4; pull request not opened. Still needed on
+  PHP-8.4, 8.5 and 8.6; master compares whole strings since "tree: use zend_string API when possible" (#24330).
 
 ## This library
 

@@ -150,8 +150,8 @@ final class ArrayTest extends TestCase
         try {
             $read = $this->run_('select v from big')[0][0];
         } catch (FirebirdException $e) {
-            // The snapshots 6.0.0.2611 and 5.0.5.2064 answer this to every client, fbclient included:
-            // see upstream/large-arrays/ISSUE.md
+            // The snapshots 6.0.0.2611 and 5.0.5.2064 answer this to every client, fbclient included; fixed in
+            // 6.0.0.2619 and 5.0.5.2079 (FirebirdSQL/firebird#9490): see upstream/large-arrays/ISSUE.md
             if (str_contains($e->getMessage(), 'null or invalid array')) {
                 self::markTestSkipped('This server cannot read arrays with more than 360 bytes of data (a server bug)');
             }
