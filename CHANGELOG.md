@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.0 (27 December 2026)
 
 - **`LOCK_TIMEOUT`** in `FirebirdPure\PDO` (1008): `-1` waits on a lock conflict, `0` fails at once (NO WAIT), 1 to
   32767 waits that many seconds. It follows php/php-src#26359, which adds the attribute to `pdo_firebird` and is not
