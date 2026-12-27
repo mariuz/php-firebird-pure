@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **A Doctrine DBAL 4 driver**, `FirebirdPure\Dbal\Driver`, on the low-level API, with the SQL platforms of
+  `satag/doctrine-firebird-driver`. Errors become DBAL's exceptions by their ISC status codes. `tests/dbal/run.sh` runs
+  DBAL's functional tests against it: against Firebird 5.0.4 the 67 that fail fail over `pdo_firebird` too, with the same
+  platform, which fails 5 more.
 - **More services** in `FirebirdPure\Service`: `nbackup()` takes `keepDays:` or `keepRows:` (Firebird 4 and later), so the
   backup then deletes the older rows of `RDB$BACKUP_HISTORY`. `setMapping()` and `dropMapping()` set and drop the auto admin
   mapping, in the security database or in one database. `nfix()` is now also tested on a file copy of a locked database

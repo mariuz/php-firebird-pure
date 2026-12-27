@@ -61,7 +61,7 @@
 - [x] **Firebird 6 schemas** (done 27 December 2026, the 6 snapshot): check that `getColumnMeta()` and the ibase field info give the schema name, add a
   `search_path` connection option, and test both against the 6 snapshot. `ibase_field_info()` leaves the schema out, to
   stay identical to php-firebird.
-- [ ] **A Doctrine DBAL driver** of this library's own, run against DBAL's functional tests, instead of one scenario
+- [x] **A Doctrine DBAL driver** (done 27 December 2026, `FirebirdPure\Dbal\Driver`) of this library's own, run against DBAL's functional tests, instead of one scenario
   through PDO.
 - [x] **More services** (done 27 December 2026): `nfix` was tested only on a database locked in place, not on a file copy; user mapping
   (`isc_action_svc_set_mapping` / `drop_mapping`); the nbackup history clean-up of Firebird 5 (`isc_spb_nbk_clean_history`).

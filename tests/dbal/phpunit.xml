@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Template for run.sh: the functional tests of Doctrine DBAL against FirebirdPure\Dbal\Driver -->
+<phpunit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:noNamespaceSchemaLocation="vendor/phpunit/phpunit/phpunit.xsd"
+         bootstrap="@LIB@/tests/dbal/bootstrap.php"
+         colors="false"
+         displayDetailsOnTestsThatTriggerErrors="true"
+>
+    <php>
+        <ini name="error_reporting" value="-1" />
+
+        <var name="db_driver" value="pdo_firebird"/>
+        <var name="db_driverClass" value="@DRIVER@"/>
+        <var name="db_host" value="@HOST@" />
+        <var name="db_port" value="@PORT@" />
+        <var name="db_user" value="@USER@" />
+        <var name="db_password" value="@PASSWORD@" />
+        <var name="db_dbname" value="@DBNAME@" />
+
+        <var name="tmpdb_driver" value="pdo_firebird"/>
+        <var name="tmpdb_driverClass" value="@DRIVER@"/>
+        <var name="tmpdb_host" value="@HOST@" />
+        <var name="tmpdb_port" value="@PORT@" />
+        <var name="tmpdb_user" value="@USER@" />
+        <var name="tmpdb_password" value="@PASSWORD@" />
+        <var name="tmpdb_dbname" value="@SCRATCH@" />
+    </php>
+
+    <testsuites>
+        <testsuite name="Doctrine DBAL functional tests">
+            <directory>tests/Functional</directory>
+        </testsuite>
+    </testsuites>
+</phpunit>

@@ -15,7 +15,8 @@
         "ext-bcmath": "Big integers for SRP authentication when ext-gmp is missing",
         "ext-openssl": "ChaCha20 wire encryption (without it only Arc4, or no encryption, is possible)",
         "ext-zlib": "Wire compression (off unless asked for)",
-        "ext-pdo": "Needed for the PDO-style API (FirebirdPure\\PDO extends \\PDO); the PDO core only, no driver"
+        "ext-pdo": "Needed for the PDO-style API (FirebirdPure\\PDO extends \\PDO); the PDO core only, no driver",
+        "satag/doctrine-firebird-driver": "Its SQL platforms, for the Doctrine DBAL 4 driver FirebirdPure\\Dbal\\Driver (it brings doctrine/dbal)"
     },
     "autoload": {
         "psr-4": {

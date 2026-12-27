@@ -641,6 +641,35 @@ The package's platforms for Firebird 3 to 5 fail to create tables on both driver
 `PDO::PARAM_BOOL`, which `pdo_firebird` before PHP 8.4.30, 8.5.15 and 8.6.2 refuses for a column that is not `BOOLEAN` and this library takes (see
 [Differences from pdo_firebird](#differences-from-pdo_firebird)). `lastInsertId()` fails on both.
 
+**This library's own DBAL driver.** `FirebirdPure\Dbal\Driver` is a Doctrine DBAL 4 driver on the low-level API, with no
+PDO in between. It extends the driver base class of `satag/doctrine-firebird-driver` for that package's SQL platforms and
+schema manager, so it needs that package (`composer require satag/doctrine-firebird-driver`) but no PHP extension:
+
+```php
+$conn = \Doctrine\DBAL\DriverManager::getConnection(['driverClass' => \FirebirdPure\Dbal\Driver::class,
+    'host' => 'db1', 'dbname' => '/data/app.fdb', 'user' => 'SYSDBA', 'password' => '...',
+    'driverOptions' => ['wireCrypt' => 'required']]);   // any option of FirebirdPure\Connection
+```
+
+DBAL picks the package's platform from the server version, so the Firebird 3, 4 and 5 platforms work here (`pdo_firebird`
+reports a version the package does not recognise and gets its generic platform). Outside `beginTransaction()` each
+statement is committed when it has run, as in auto-commit mode. Server errors become DBAL's exceptions by their ISC status
+codes, not by message text. Binding a value to a parameter the statement does not have is an error. A `FLOAT` or
+`DOUBLE PRECISION` column comes back as a PHP float; over PDO it is a string. `lastInsertId()` throws, as Firebird has no
+such function: use `INSERT ... RETURNING`. The package's schema manager creates databases with `fbird_create_database()`,
+which neither php-firebird nor this library has, so the driver defines it when it is missing.
+
+`tests/dbal/run.sh` runs DBAL's own functional tests (4.6) against the driver without a Firebird extension loaded. On
+27 December 2026 with PHP 8.6.1, of the 1153 tests 675 were skipped (mostly those written for other databases), and
+against Firebird 5.0.4 67 failed. `DRIVER=pdo_firebird SERVER_VERSION=5.0.4` runs the same tests over `pdo_firebird` with
+the same platform: the same 67 failed there, and 5 more (wrong exceptions for a bad host, user or password, persistent
+connections, an invalid column index). The 67 come from the package's platform and from Firebird itself: SQL it generates
+that Firebird refuses (UNION and CTE queries, date arithmetic with a parameter, changes to primary keys and decimal columns,
+the default of a `BOOLEAN`), introspection of unique constraints and of defaults with a line break, `SELECT ?` with no type,
+connections without a database, `lastInsertId()`. Against Firebird 3.0.14, 4.0.7 and the 6.0 snapshot 67 or 68 failed. The
+DBAL scenario of [Frameworks](#frameworks) gives the same results with this driver as on `pdo_firebird` apart from the
+float column.
+
 ## What is not implemented
 
 - InterBase before 6 (protocols below 10), Win_Sspi and other authentication plugins.

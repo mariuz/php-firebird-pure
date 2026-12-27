@@ -1,6 +1,7 @@
 <?php
-// Doctrine DBAL 4 over its PDO driver layer, with the Firebird platform of satag/doctrine-firebird-driver,
-// on FirebirdPure\PDO (DRIVER=pure) or pdo_firebird (DRIVER=native)
+// Doctrine DBAL 4 with the Firebird platform of satag/doctrine-firebird-driver: over DBAL's PDO driver layer on
+// FirebirdPure\PDO (DRIVER=pure) or pdo_firebird (DRIVER=native), or with this library's own FirebirdPure\Dbal\Driver
+// (DRIVER=dbal)
 error_reporting(E_ALL & ~E_DEPRECATED);
 // run.sh installs the packages outside the project, so that PHPUnit does not find their tests
 require getenv('FW_VENDOR') . '/autoload.php';
@@ -37,7 +38,7 @@ $step = function (string $name, callable $f) use (&$out) {
 };
 
 $conn = DriverManager::getConnection([
-    'driverClass' => PdoFirebirdDriver::class,
+    'driverClass' => getenv('DRIVER') === 'dbal' ? \FirebirdPure\Dbal\Driver::class : PdoFirebirdDriver::class,
     'host' => getenv('FB_HOST'),
     'dbname' => getenv('FB_DB'),
     'user' => 'SYSDBA',
