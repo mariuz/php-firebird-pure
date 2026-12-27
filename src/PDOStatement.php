@@ -638,7 +638,7 @@ class PDOStatement extends \PDOStatement
         } else {
             $pdoType = \PDO::PARAM_STR;
         }
-        return [
+        $meta = [
             'pdo_type' => $pdoType,
             'native_type' => $c->typeName(),
             'name' => $this->colNames[$column],
@@ -647,6 +647,11 @@ class PDOStatement extends \PDOStatement
             'table' => $c->relation,
             'flags' => $c->nullable ? [] : ['not_null'],
         ];
+        if ($c->schema !== '') {
+            // Firebird 6 only; pdo_firebird does not report it
+            $meta['schema'] = $c->schema;
+        }
+        return $meta;
     }
 
     public function errorCode(): ?string

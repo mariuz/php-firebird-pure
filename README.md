@@ -120,7 +120,9 @@ value for value and type for type. That covers:
 - Message texts come from a table built into this library (Firebird 5.0.4 texts, plus codes that are new in
   Firebird 6). A server with newer or translated messages does not change them.
 - Extra connection options, given by name in the options array: `wireCrypt`, `cryptPlugin`, `authPlugin`,
-  `timeout`, `timeZone`, `wireCompression`, `inlineBlobSize`, `maxProtocol`, `statementTimeout`, `idleTimeout`, `cryptKey`. `$db->getConnection()` returns the low-level connection.
+  `timeout`, `timeZone`, `wireCompression`, `inlineBlobSize`, `maxProtocol`, `statementTimeout`, `idleTimeout`, `cryptKey`,
+  `searchPath` (see [Firebird 6 schemas](#firebird-6-schemas)). `$db->getConnection()` returns the low-level connection.
+- Against Firebird 6, `getColumnMeta()` also gives the `schema` of a table column. `pdo_firebird` does not report it.
 - The `pdo_firebird` of PHP 8.3 and older was not compared: it behaves differently in places, transactions for
   example. This class follows the newer one on every PHP version.
 
@@ -241,7 +243,7 @@ $c->close();
 
 Connection options: `host`, `port`, `database`, `user`, `password`, `role`, `charset` (default `UTF8`),
 `wireCrypt` (see below), `cryptPlugin` (`ChaCha64`, `ChaCha`, `Arc4`), `authPlugin` (`Srp256`, `Srp`, `Legacy_Auth`, or a list, see below),
-`wireCompression`, `inlineBlobSize`, `maxProtocol`, `statementTimeout`, `idleTimeout` (see below), `cryptKey` (see below), `timeout`, `timeZone`, `create`, `pageSize`, `nativeTypes`. Errors are `FirebirdPure\FirebirdException`s with
+`wireCompression`, `inlineBlobSize`, `maxProtocol`, `statementTimeout`, `idleTimeout` (see below), `cryptKey` (see below), `timeout`, `timeZone`, `searchPath` (see below), `create`, `pageSize`, `nativeTypes`. Errors are `FirebirdPure\FirebirdException`s with
 `sqlState`, `sqlCode` and `gdsCodes`.
 
 **Encryption.** By default the session is encrypted when the server offers it, and is **in clear when the server has
@@ -285,6 +287,14 @@ $st->fetchAbsolute(10);                   // counted from 1; -1 is the last row
 $st->fetchRelative(-3);
 $st->recordCount();
 ```
+
+<a id="firebird-6-schemas"></a>**Firebird 6 schemas.** The `searchPath` connection option is the list of schemas that
+unqualified names are looked up in, as `SET SEARCH_PATH TO` sets it later: `'searchPath' => 'OTHER, PUBLIC'`. The server adds
+`SYSTEM` at the end. Older servers ignore the option without an error. The same option works in the PDO style and, through
+`FirebirdPure\Ibase\Runtime::$connectionOptions`, in the ibase style. A column's schema is in `$column->schema` and in the
+`schema` key of `getColumnMeta()`. The key is there only when the server reports a schema, so only for table columns against
+Firebird 6; `pdo_firebird` does not report it. `ibase_field_info()` leaves it out, to give the same arrays as php-firebird,
+which has no such key. Arrays in other schemas work too. Tested against the 6.0 snapshot.
 
 **Scripts without SET TERM** (protocol 20, Firebird 6 and later). `executeScript()` splits a script the way isql does with
 `SET AUTOTERM ON`: at each semicolon outside strings and comments it asks the server whether the statement is complete, so

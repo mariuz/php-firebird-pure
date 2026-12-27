@@ -80,6 +80,43 @@ final class PdoTest extends TestCase
     }
 
     /** LOCK_TIMEOUT, with the values and errors of php/php-src#26359 */
+    /**
+     * Firebird 6: the searchPath option (isc_dpb_search_path) and the schema of a column in getColumnMeta(), which
+     * pdo_firebird does not report.
+     */
+    public function testSchemas(): void
+    {
+        if (Server::major() < 6) {
+            self::markTestSkipped('Firebird 6 has schemas');
+        }
+        $dsn = $this->dsn();
+        $opts = [\PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION] + Server::auth();
+        $db = new PDO($dsn, Server::user(), Server::password(), $opts);
+        $db->exec('create schema other');
+        $db->exec('create table other.t (id integer)');
+        $db->exec('create table t (s varchar(5))'); // in PUBLIC
+        $db->exec('insert into other.t values (7)');
+        $db->exec("insert into t values ('pub')");
+        $st = $db->query('select t.s, 1 as one from t');
+        self::assertSame(['pub', 1], $st->fetch(\PDO::FETCH_NUM));
+        self::assertSame(['T', 'PUBLIC'], [$st->getColumnMeta(0)['table'], $st->getColumnMeta(0)['schema']]);
+        self::assertArrayNotHasKey('schema', $st->getColumnMeta(1)); // an expression has none
+        $st = $db->query('select id from other.t');
+        self::assertSame('OTHER', $st->getColumnMeta(0)['schema']);
+        $db = null;
+
+        // unqualified names are looked up in the search path, in order
+        $db = new PDO($dsn, Server::user(), Server::password(), $opts + ['searchPath' => 'OTHER, PUBLIC']);
+        $st = $db->query('select * from t');
+        self::assertSame([7], $st->fetch(\PDO::FETCH_NUM));
+        self::assertSame('OTHER', $st->getColumnMeta(0)['schema']);
+        // the server adds SYSTEM at the end
+        self::assertSame('"OTHER", "PUBLIC", "SYSTEM"', (string) $db->query("select rdb\$get_context('SYSTEM', 'SEARCH_PATH') from rdb\$database")->fetchColumn());
+        $db = null;
+        $db = new PDO($dsn, Server::user(), Server::password(), $opts + ['searchPath' => 'PUBLIC']);
+        self::assertSame(['pub'], $db->query('select * from t')->fetch(\PDO::FETCH_NUM));
+    }
+
     public function testLockTimeout(): void
     {
         $dsn = $this->dsn();

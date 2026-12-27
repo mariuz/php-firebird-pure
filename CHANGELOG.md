@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Firebird 6 schemas**: the `searchPath` connection option (`isc_dpb_search_path`), in the low-level, PDO and ibase
+  styles; older servers ignore it. Against Firebird 6, `getColumnMeta()` gives the `schema` of a table column, which
+  `pdo_firebird` does not report; `ibase_field_info()` leaves it out, as php-firebird has no such key. Tested against the 6.0 snapshot.
+
 ## 0.8.0 (27 December 2026)
 
 - **`LOCK_TIMEOUT`** in `FirebirdPure\PDO` (1008): `-1` waits on a lock conflict, `0` fails at once (NO WAIT), 1 to

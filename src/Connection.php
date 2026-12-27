@@ -101,6 +101,7 @@ final class Connection
     private const DPB_AUTH_PLUGIN_NAME = 86;
     private const DPB_SESSION_TIME_ZONE = 91;
     private const DPB_SET_BIND = 93;
+    private const DPB_SEARCH_PATH = 105;
 
     public const TPB_VERSION3 = 3;
     public const TPB_CONSISTENCY = 1;
@@ -579,6 +580,10 @@ final class Connection
             if (empty($options['nativeTypes'])) {
                 $dpb .= $item(self::DPB_SET_BIND, 'decfloat to varchar;time zone to extended');
             }
+        }
+        if (($options['searchPath'] ?? '') !== '') {
+            // Firebird 6: the schemas that unqualified names are looked up in, like SET SEARCH_PATH TO
+            $dpb .= $item(self::DPB_SEARCH_PATH, (string) $options['searchPath']);
         }
         if ($create) {
             $dpb .= $item(self::DPB_SQL_DIALECT, pack('V', 3))

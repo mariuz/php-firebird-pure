@@ -58,8 +58,9 @@
 - [ ] **Non-blocking I/O with Fibers**: an adapter for Revolt (AMPHP) or ReactPHP that suspends the fiber while
   `Channel` waits for the server, so that one worker can run queries on several connections at once. Something only
   a driver written in PHP can do; needs an API design first.
-- [ ] **Firebird 6 schemas**: check that `getColumnMeta()` and the ibase field info give the schema name, add a
-  `search_path` connection option, and test both against the 6 snapshot.
+- [x] **Firebird 6 schemas** (done 27 December 2026, the 6 snapshot): check that `getColumnMeta()` and the ibase field info give the schema name, add a
+  `search_path` connection option, and test both against the 6 snapshot. `ibase_field_info()` leaves the schema out, to
+  stay identical to php-firebird.
 - [ ] **A Doctrine DBAL driver** of this library's own, run against DBAL's functional tests, instead of one scenario
   through PDO.
 - [ ] **More services**: `nfix` was tested only on a database locked in place, not on a file copy; user mapping

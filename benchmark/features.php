@@ -46,6 +46,7 @@ $features = [
     // ---------------------------------------------------------------- APIs
     ['area' => 'PHP APIs', 'feature' => 'PDO style (FirebirdPure\\PDO), compared with pdo_firebird', 'status' => 'yes', 'note' => '133 checks equal'],
     ['area' => 'PHP APIs', 'feature' => 'PDO::FETCH_LAZY, ATTR_STATEMENT_CLASS', 'status' => 'yes', 'note' => 'compared with pdo_firebird; the row class is FirebirdPure\\PDORow'],
+    ['area' => 'SQL and types', 'feature' => 'Firebird 6 schemas: search path, schema in column metadata', 'status' => 'yes', 'note' => 'the schema in getColumnMeta(); pdo_firebird does not report it'],
     ['area' => 'PHP APIs', 'feature' => 'LOCK_TIMEOUT (NO WAIT, lock timeout) in the PDO style', 'status' => 'yes', 'note' => 'as proposed for pdo_firebird in php/php-src#26359, not merged yet'],
     ['area' => 'PHP APIs', 'feature' => 'Persistent connections', 'status' => 'yes', 'note' => 'PDO ATTR_PERSISTENT and ibase_pconnect with the ibase.*_persistent settings, compared with pdo_firebird and php-firebird; kept for the life of the PHP process'],
     ['area' => 'PHP APIs', 'feature' => 'ibase_* / fbird_* functions, compared with php-firebird', 'status' => 'yes', 'note' => 'all functions and ibase.* settings; handles are objects'],
