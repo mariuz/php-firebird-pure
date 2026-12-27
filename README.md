@@ -388,8 +388,17 @@ that gets the output while the work goes on.
 
 `nbackup()` also takes `Service::NBK_NO_TRIGGERS`, `-direct on|off`, and on Firebird 4 and later the GUID of an earlier backup
 (from `RDB$BACKUP_HISTORY`) in place of the level. On Firebird 4 and later `nrestore()` with `Service::NBK_IN_PLACE` applies
-increments to an existing database, and `nfix()` (`nbackup -fixup`) unlocks a database left by `ALTER DATABASE BEGIN BACKUP`.
-Tested against Firebird 2.5, 3, 4 and 5; the newer options against 4 and 5.
+increments to an existing database, and `nfix()` (`nbackup -fixup`) makes a file copy of a database taken while it was locked
+by `ALTER DATABASE BEGIN BACKUP` usable on its own. Before that, the server cannot open the copy, because it looks for the
+copy's `.delta` file. On Firebird 4 and later, `keepDays: N` or `keepRows: N` makes the backup then delete the older rows of
+`RDB$BACKUP_HISTORY` (`-clean_history -keep N days|rows`). `keepRows` counts the new backup too, and the backup files stay.
+Firebird 3 refuses both. Tested against Firebird 2.5, 3, 4, 5 and the 6.0 snapshot; the newer options against 4, 5 and 6.
+`nfix()` was tested on a copy made with `cp` while the database was locked: the copy has the rows written before the lock.
+
+`setMapping()` and `dropMapping()` do what `ALTER ROLE RDB$ADMIN SET | DROP AUTO ADMIN MAPPING` does. Windows administrators
+who log in with trusted authentication (`Win_Sspi`) then get the `RDB$ADMIN` role, in the security database, or with a database
+argument in that database. Tested against Firebird 3, 4, 5 and the 6.0 snapshot on Linux, where the mapping is stored but
+nobody logs in with `Win_Sspi`. No login through it was tested.
 
 A trace session reports what the server does, as `fbtracemgr` does:
 
@@ -402,7 +411,7 @@ $admin->traceList();  $admin->traceSuspend($id);  $admin->traceResume($id);  $ad
 
 The configuration is the text of a section of `fbtrace.conf` (Firebird 2.5 has its own syntax, `<database> ... </database>`).
 Closing the connection that started a session ends it. Tested against Firebird 2.5, 3, 4 and 5. `start()` and `output()`
-run the actions that have no method of their own (user mapping, for example); these were not tested.
+run the actions that have no method of their own.
 
 **Transactions over several databases.** `FirebirdPure\DistributedTransaction` starts a transaction on each connection and
 commits them in two phases, as `isc_start_multiple()` of fbclient does:

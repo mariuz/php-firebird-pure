@@ -63,7 +63,7 @@
   stay identical to php-firebird.
 - [ ] **A Doctrine DBAL driver** of this library's own, run against DBAL's functional tests, instead of one scenario
   through PDO.
-- [ ] **More services**: `nfix` was tested only on a database locked in place, not on a file copy; user mapping
+- [x] **More services** (done 27 December 2026): `nfix` was tested only on a database locked in place, not on a file copy; user mapping
   (`isc_action_svc_set_mapping` / `drop_mapping`); the nbackup history clean-up of Firebird 5 (`isc_spb_nbk_clean_history`).
 - [ ] **Testing gaps**: PHP on macOS; Windows with `pdo_firebird` and php-firebird loaded beside this library; Symfony,
   Yii and Doctrine ORM scenarios like the Laravel one.

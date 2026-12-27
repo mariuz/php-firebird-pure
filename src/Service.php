@@ -75,6 +75,8 @@ final class Service
     private const ACTION_TRACE_SUSPEND = 24;
     private const ACTION_TRACE_RESUME = 25;
     private const ACTION_TRACE_LIST = 26;
+    private const ACTION_SET_MAPPING = 27;
+    private const ACTION_DROP_MAPPING = 28;
     private const ACTION_NFIX = 31;
     // isc_info_svc_*
     private const INFO_DATABASES = 50;
@@ -363,15 +365,27 @@ final class Service
      * the last backup of level N-1. With $guid (Firebird 4 and later), the pages changed since the backup with
      * that GUID in RDB$BACKUP_HISTORY, and $level is not sent.
      *
+     * With $keepDays or $keepRows (one of them; Firebird 4 and later), the backup then deletes the older rows of
+     * RDB$BACKUP_HISTORY: those of more than $keepDays days ago, or all but the newest $keepRows
+     * (-clean_history -keep N days|rows). The backup files themselves stay.
+     *
      * @param int       $options NBK_NO_TRIGGERS
      * @param bool|null $direct  true or false: whether nbackup bypasses the operating system's cache (-direct on|off)
      */
-    public function nbackup(string $database, string $file, int $level = 0, int $options = 0, ?bool $direct = null, ?string $guid = null): void
+    public function nbackup(string $database, string $file, int $level = 0, int $options = 0, ?bool $direct = null, ?string $guid = null, ?int $keepDays = null, ?int $keepRows = null): void
     {
+        if ($keepDays !== null && $keepRows !== null) {
+            throw new \InvalidArgumentException('Give $keepDays or $keepRows, not both');
+        }
+        $keep = $keepDays ?? $keepRows;
+        if ($keep !== null && $keep < 1) {
+            throw new \InvalidArgumentException('$keepDays and $keepRows must be 1 or more');
+        }
         $this->run(self::ACTION_NBAK, self::text(self::SPB_DBNAME, $database) . self::text(6, $file)
             . ($guid !== null ? self::text(8, $guid) : self::int(5, $level))
             . ($direct !== null ? self::text(7, $direct ? 'ON' : 'OFF') : '')
-            . ($options !== 0 ? self::int(self::SPB_OPTIONS, $options) : ''));
+            . ($options !== 0 ? self::int(self::SPB_OPTIONS, $options) : '')
+            . ($keep !== null ? \chr(9) . self::int($keepDays !== null ? 10 : 11, $keep) : ''));
     }
 
     /**
@@ -397,6 +411,23 @@ final class Service
     public function nfix(string $database): void
     {
         $this->run(self::ACTION_NFIX, self::text(self::SPB_DBNAME, $database));
+    }
+
+    // ------------------------------------------------------------------ auto admin mapping
+
+    /**
+     * ALTER ROLE RDB$ADMIN SET AUTO ADMIN MAPPING: Windows administrators who log in with trusted authentication
+     * get the RDB$ADMIN role, in the security database, or with $database in that database.
+     */
+    public function setMapping(?string $database = null): void
+    {
+        $this->run(self::ACTION_SET_MAPPING, $database !== null ? self::text(self::SPB_DBNAME, $database) : '');
+    }
+
+    /** ALTER ROLE RDB$ADMIN DROP AUTO ADMIN MAPPING, in the security database or in $database */
+    public function dropMapping(?string $database = null): void
+    {
+        $this->run(self::ACTION_DROP_MAPPING, $database !== null ? self::text(self::SPB_DBNAME, $database) : '');
     }
 
     // ------------------------------------------------------------------ trace

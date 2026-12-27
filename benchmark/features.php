@@ -42,7 +42,7 @@ $features = [
     ['area' => 'SQL and types', 'feature' => 'Cancelling a running statement', 'status' => 'yes', 'note' => 'from a signal handler (ext-pcntl)'],
     ['area' => 'SQL and types', 'feature' => 'Events (POST_EVENT)', 'status' => 'yes', 'note' => 'needs a second TCP connection to the server'],
     ['area' => 'SQL and types', 'feature' => 'Services API (backup, restore, users, statistics, limbo)', 'status' => 'yes', 'note' => 'backups also to and from this computer'],
-    ['area' => 'SQL and types', 'feature' => 'nbackup and trace sessions (Services API)', 'status' => 'yes', 'note' => 'nbackup GUIDs, in-place restore and fixup on Firebird 4 and later'],
+    ['area' => 'SQL and types', 'feature' => 'nbackup and trace sessions (Services API)', 'status' => 'yes', 'note' => 'nbackup GUIDs, in-place restore, fixup and history clean-up on Firebird 4 and later; auto admin mapping'],
     // ---------------------------------------------------------------- APIs
     ['area' => 'PHP APIs', 'feature' => 'PDO style (FirebirdPure\\PDO), compared with pdo_firebird', 'status' => 'yes', 'note' => '133 checks equal'],
     ['area' => 'PHP APIs', 'feature' => 'PDO::FETCH_LAZY, ATTR_STATEMENT_CLASS', 'status' => 'yes', 'note' => 'compared with pdo_firebird; the row class is FirebirdPure\\PDORow'],

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **More services** in `FirebirdPure\Service`: `nbackup()` takes `keepDays:` or `keepRows:` (Firebird 4 and later), so the
+  backup then deletes the older rows of `RDB$BACKUP_HISTORY`. `setMapping()` and `dropMapping()` set and drop the auto admin
+  mapping, in the security database or in one database. `nfix()` is now also tested on a file copy of a locked database
+  (Firebird 4, 5 and the 6 snapshot).
 - **Firebird 6 schemas**: the `searchPath` connection option (`isc_dpb_search_path`), in the low-level, PDO and ibase
   styles; older servers ignore it. Against Firebird 6, `getColumnMeta()` gives the `schema` of a table column, which
   `pdo_firebird` does not report; `ibase_field_info()` leaves it out, as php-firebird has no such key. Tested against the 6.0 snapshot.

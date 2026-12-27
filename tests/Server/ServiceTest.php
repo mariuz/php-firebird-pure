@@ -338,7 +338,64 @@ final class ServiceTest extends TestCase
             $s->nfix($locked);
             self::assertSame(0, (int) $run($locked, 'select mon$backup_state from mon$database')[0][0]);
             self::assertSame(1000, $count($locked));
+
+            // -clean_history: the backup then deletes the older rows of RDB$BACKUP_HISTORY (the GUID one is the third)
+            $ids = static fn (): array => array_map(static fn (array $r): int => (int) $r[0], $run($db, 'select rdb$backup_id from rdb$backup_history order by rdb$backup_id'));
+            self::assertCount(3, $before = $ids());
+            $s->nbackup($db, $this->newPath('.nbkc'), 0, keepRows: 2);
+            $after = $ids();
+            self::assertCount(2, $after);
+            self::assertSame($before[2], $after[0]);
+            $s->nbackup($db, $this->newPath('.nbkd'), 0, keepDays: 1); // all of them are from today
+            self::assertCount(3, $ids());
         }
+        foreach ([['keepDays' => 1, 'keepRows' => 1], ['keepRows' => 0]] as $bad) {
+            try {
+                $s->nbackup($db, $this->newPath('.nbkx'), 0, ...$bad);
+                self::fail('nbackup() accepted ' . json_encode($bad));
+            } catch (\InvalidArgumentException) {
+            }
+        }
+        $s->close();
+    }
+
+    /** ALTER ROLE RDB$ADMIN SET / DROP AUTO ADMIN MAPPING, in a database and in the security database */
+    public function testAutoAdminMapping(): void
+    {
+        if (Server::major() < 3) {
+            self::markTestSkipped('Firebird 2.5 has no RDB$AUTH_MAPPING to check the mapping in');
+        }
+        $s = self::service();
+        $this->made[] = $db = Server::createDatabase('svcmap');
+        $mappings = static function (string $db, string $table): array {
+            $c = new Connection(Server::options($db));
+            $tr = $c->startTransaction();
+            $prefix = $table === 'rdb$auth_mapping' ? 'rdb$' : 'sec$';
+            $st = $c->prepare($tr, "select trim({$prefix}map_name), trim({$prefix}map_plugin), trim({$prefix}map_from), trim({$prefix}map_to) from $table");
+            $st->execute($tr);
+            $rows = [];
+            while (($row = $st->fetch()) !== null) {
+                $rows[] = $row;
+            }
+            $c->commit($tr);
+            $c->close();
+            return $rows;
+        };
+        $auto = ['AutoAdminImplementationMapping', 'Win_Sspi', 'DOMAIN_ANY_RID_ADMINS', 'RDB$ADMIN'];
+        $s->setMapping($db);
+        self::assertSame([$auto], $mappings($db, 'rdb$auth_mapping'));
+        $s->dropMapping($db);
+        self::assertSame([], $mappings($db, 'rdb$auth_mapping'));
+
+        // the security database, which SEC$GLOBAL_AUTH_MAPPING shows from any database
+        $global = static fn (): array => array_values(array_filter($mappings($db, 'sec$global_auth_mapping'), static fn (array $r): bool => $r[0] === $auto[0]));
+        $s->setMapping();
+        try {
+            self::assertSame([$auto], $global());
+        } finally {
+            $s->dropMapping();
+        }
+        self::assertSame([], $global());
         $s->close();
     }
 
