@@ -587,19 +587,37 @@ final class Statement
         $this->eof = true;
 
         if ($this->type === self::TYPE_EXEC_PROCEDURE) {
-            $ch->write(pack('N3', self::OP_EXECUTE2, $this->handle, $tr) . $input
-                . self::xdr($this->outBlr) . "\0\0\0\0" . $tail);
-            $op = $conn->nextOp();
-            if ($op === self::OP_SQL_RESPONSE) {
-                if ($ch->readInt() > 0 && $this->columns) {
-                    $this->rows[] = $this->blobCols ? $this->withBlobs($this->readRow()) : $this->readRow();
+            // With no output, an empty message (blr_message 0 with no fields), not an empty BLR: with an empty BLR
+            // the server keeps the output format the statement handle had before, and an EXECUTE BLOCK that runs
+            // DDL through EXECUTE STATEMENT then gets a row in that format back
+            $packet = pack('N3', self::OP_EXECUTE2, $this->handle, $tr) . $input
+                . self::xdr($this->outBlr !== '' ? $this->outBlr : "\x05\x02\x04\x00\x00\x00\xff\x4c") . "\0\0\0\0" . $tail;
+            if ($wantCount) {
+                // EXECUTE BLOCK, and INSERT, UPDATE, DELETE, MERGE with RETURNING
+                $packet .= pack('N3', self::OP_INFO_SQL, $this->handle, 0) . "\0\0\0\1\x17\0\0\0" . pack('N', 64);
+            }
+            $ch->write($packet);
+            try {
+                $op = $conn->nextOp();
+                if ($op === self::OP_SQL_RESPONSE) {
+                    if ($ch->readInt() > 0 && $this->columns) {
+                        $this->rows[] = $this->blobCols ? $this->withBlobs($this->readRow()) : $this->readRow();
+                    }
+                    $conn->response();
+                } elseif ($op === self::OP_RESPONSE) {
+                    $conn->parseResponse();
+                } else {
+                    $ch->close();
+                    throw new FirebirdException("Protocol error: unexpected operation $op after op_execute2");
                 }
-                $conn->response();
-            } elseif ($op === self::OP_RESPONSE) {
-                $conn->parseResponse();
-            } else {
-                $ch->close();
-                throw new FirebirdException("Protocol error: unexpected operation $op after op_execute2");
+            } catch (FirebirdException $e) {
+                if ($wantCount && $ch->isOpen()) {
+                    $conn->lazy++;   // the reply to op_info_sql is an error too: skip it
+                }
+                throw $e;
+            }
+            if ($wantCount) {
+                $this->affected = $this->parseRecords($conn->response()[2]);
             }
             return;
         }

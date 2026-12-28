@@ -65,5 +65,6 @@
   through PDO.
 - [x] **More services** (done 27 December 2026): `nfix` was tested only on a database locked in place, not on a file copy; user mapping
   (`isc_action_svc_set_mapping` / `drop_mapping`); the nbackup history clean-up of Firebird 5 (`isc_spb_nbk_clean_history`).
-- [ ] **Testing gaps**: PHP on macOS; Windows with `pdo_firebird` and php-firebird loaded beside this library; Symfony,
-  Yii and Doctrine ORM scenarios like the Laravel one.
+- [ ] **Testing gaps**: PHP on macOS; Windows with `pdo_firebird` and php-firebird loaded beside this library; a Symfony
+  scenario (Doctrine ORM and Yii 2 scenarios are done: same results as on `pdo_firebird`, and the Yii one found two bugs,
+  fixed in 0.9.0).

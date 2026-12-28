@@ -1,0 +1,10 @@
+{
+    "description": "Doctrine ORM on FirebirdPure\\PDO, on pdo_firebird and on FirebirdPure\\Dbal\\Driver, see ../run.sh",
+    "require": {
+        "doctrine/orm": "^3.5",
+        "doctrine/dbal": "4.6.0",
+        "satag/doctrine-firebird-driver": "4.8.0",
+        "symfony/cache": "^7.3"
+    },
+    "config": {"platform-check": false}
+}

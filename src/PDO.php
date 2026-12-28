@@ -374,7 +374,7 @@ class PDO extends \PDO
             $tr = $this->tr();
             $st = $conn->prepare($tr, $statement);
             try {
-                $isDml = \in_array($st->type, [Statement::TYPE_INSERT, Statement::TYPE_UPDATE, Statement::TYPE_DELETE], true);
+                $isDml = \in_array($st->type, [Statement::TYPE_INSERT, Statement::TYPE_UPDATE, Statement::TYPE_DELETE, Statement::TYPE_EXEC_PROCEDURE], true);
                 $st->execute($tr, [], $isDml);
                 $count = $isDml ? $st->affectedRows() : 0;
             } finally {

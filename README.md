@@ -61,7 +61,7 @@ offers no way to register a PDO driver from PHP code. You have to name `Firebird
 The object is a `\PDO`, and its statements are `\PDOStatement`s, so they can be passed to
 code that asks for those types.
 
-The same scenario of 133 checks (132 on Firebird 3; [tests/scenarios/pdo.php](tests/scenarios/pdo.php)) is run
+The same scenario of 141 checks (140 on Firebird 3; [tests/scenarios/pdo.php](tests/scenarios/pdo.php)) is run
 through `pdo_firebird` (PHP 8.4, 8.5 and 8.6) and through this class, and the results must be equal,
 value for value and type for type. That covers:
 
@@ -591,9 +591,9 @@ php-firebird included (`docker/Dockerfile.i386`).
 
 ## Frameworks
 
-`FirebirdPure\PDO` extends `\PDO`, so code that takes a PDO object takes it too. Two Firebird packages were tried on it,
-each with one scenario (`tests/frameworks`) that runs once on `pdo_firebird` and once on this library, with PHP 8.6.1
-against Firebird 5.0.4. Both give the same results on both.
+`FirebirdPure\PDO` extends `\PDO`, so code that takes a PDO object takes it too. Four were tried on it (Laravel, Doctrine
+DBAL, Doctrine ORM and Yii 2), each with one scenario (`tests/frameworks`) that runs once on `pdo_firebird` and once on this
+library, with PHP 8.6.1 against Firebird 5.0.4. Each gives the same results on both.
 
 **Laravel** (`illuminate/database` 11.51 with `harrygulliford/laravel-firebird` 3.3.0): schema builder, query builder,
 Eloquent models with casts and relations, transactions with savepoints, pagination, `chunk()`, `cursor()`. The package
@@ -670,6 +670,34 @@ connections without a database, `lastInsertId()`. Against Firebird 3.0.14, 4.0.7
 DBAL scenario of [Frameworks](#frameworks) gives the same results with this driver as on `pdo_firebird` apart from the
 float column.
 
+**Doctrine ORM** (3.8.0, on DBAL 4.6.0 and the same platform): schema tool create, update check and drop, entities with
+a many-to-one relation and a lazy collection, persist and flush, `find`, DQL joins and aggregates, limits and the
+`Paginator`, DQL updates, removals, a rolled back `wrapInTransaction()`, a unique violation. It runs on both DBAL drivers
+above, the PDO one and `FirebirdPure\Dbal\Driver`. Ids come from sequences (`#[GeneratedValue(strategy: 'SEQUENCE')]`):
+the `IDENTITY` strategy asks for `lastInsertId()`. The platform does not quote reserved words, so a column named `on` fails
+on both drivers. A `bool` property fails on `pdo_firebird` before PHP 8.4.30, 8.5.15 and 8.6.2, as in DBAL.
+
+**Yii 2** (2.0.56 with `edgardmessias/yii2-firebird` 0.10.0): `yii\db` query builder, schema reading, `batchInsert()`
+(an `EXECUTE BLOCK`), ActiveRecord with `save()` and `delete()`, transactions, a unique violation as `IntegrityException`,
+`dropTable()`. `yii\db\Connection::$pdoClass` names the PDO class, so no subclass is needed; the attributes are those
+the package's own PDO class sets:
+
+```php
+'db' => [
+    'class' => \edgardmessias\db\firebird\Connection::class,
+    'dsn' => 'firebird:dbname=localhost:/data/app.fdb;charset=UTF8', 'username' => 'SYSDBA', 'password' => '...',
+    'pdoClass' => \FirebirdPure\PDO::class,
+    'attributes' => [\PDO::ATTR_CASE => \PDO::CASE_LOWER, \PDO::ATTR_FETCH_TABLE_NAMES => false],
+],
+```
+
+That package's own PDO class runs transactions as `exec('SET TRANSACTION')` and `exec('COMMIT')`, which fail on the
+`pdo_firebird` of PHP 8.6 ("invalid transaction handle"); the scenario gives both drivers `PDO`'s own transactions. Yii 2
+requires `ezyang/htmlpurifier`, which does not list PHP 8.6 yet, so it installs there only with
+`--ignore-platform-req=php`; `yii\db` does not use it. This scenario found two differences from `pdo_firebird`, fixed in
+version 0.9.0: `rowCount()` after an `EXECUTE BLOCK` or a DML statement with `RETURNING`, and a lost connection on an
+`EXECUTE BLOCK` that runs DDL through `EXECUTE STATEMENT`.
+
 ## What is not implemented
 
 - InterBase before 6 (protocols below 10), Win_Sspi and other authentication plugins.
@@ -694,8 +722,9 @@ float column.
 - Firebird 2.5 other than 2.5.9 SuperServer in Docker (Classic, SuperClassic, other builds); database names with characters
   outside ASCII, which Firebird 2.5 takes in the system's character set. The comparisons with `pdo_firebird` and php-firebird
   ran against it with the client library of Firebird 5, not that of 2.5.
-- Frameworks and libraries built on PDO other than those in [Frameworks](#frameworks): Doctrine ORM, Symfony, Yii, ...
-  No claim is made that they work. Laravel and DBAL were tested with one scenario each, not with their own test suites.
+- Frameworks and libraries built on PDO other than those in [Frameworks](#frameworks): Symfony, Yii 3, CakePHP, ...
+  No claim is made that they work. Laravel, Doctrine ORM and Yii 2 were tested with one scenario each, not with their own
+  test suites; DBAL also with its functional tests.
 - Real applications written for php-firebird.
 
 ## Tests

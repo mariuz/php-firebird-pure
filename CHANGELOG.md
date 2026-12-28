@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **Fixed: `rowCount()` of `EXECUTE BLOCK` and of DML with `RETURNING`.** `FirebirdPure\PDO` gave 0; like `pdo_firebird` it
+  now gives the rows the statement changed, from `exec()` too. For a cursor (`SELECT`, and on Firebird 5 and later DML with
+  `RETURNING` that can give several rows) `rowCount()` is, as in `pdo_firebird`, the number of rows fetched so far; it was 0.
+  The low-level `Statement::execute(..., wantCount: true)` now counts for these statements as well.
+- **Fixed: a lost connection on an `EXECUTE BLOCK` without output** that runs DDL through `EXECUTE STATEMENT`, on a
+  statement handle that had an output format before ("Protocol error: expected a response, got operation 0"). Such a
+  statement now sends an empty output message, not an empty one of no format, which made the server reuse the old format.
+- **Doctrine ORM and Yii 2 scenarios** in `tests/frameworks`, beside Laravel and DBAL: Doctrine ORM 3.8 on both DBAL
+  drivers, and Yii 2.0.56 with `edgardmessias/yii2-firebird` 0.10.0 through `yii\db\Connection::$pdoClass`. Each gives the
+  same results as on `pdo_firebird`; the README says how to set them up and what fails on both. `run.sh` now reports a
+  scenario that did not run to the end instead of comparing two crashes.
+
 - **A Doctrine DBAL 4 driver**, `FirebirdPure\Dbal\Driver`, on the low-level API, with the SQL platforms of
   `satag/doctrine-firebird-driver`. Errors become DBAL's exceptions by their ISC status codes. `tests/dbal/run.sh` runs
   DBAL's functional tests against it: against Firebird 5.0.4 the 67 that fail fail over `pdo_firebird` too, with the same

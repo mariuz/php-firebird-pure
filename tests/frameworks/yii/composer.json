@@ -1,0 +1,14 @@
+{
+    "description": "Yii 2's database layer with edgardmessias/yii2-firebird, on FirebirdPure\\PDO and on pdo_firebird, see ../run.sh",
+    "require": {
+        "yiisoft/yii2": "^2.0.53",
+        "edgardmessias/yii2-firebird": "0.10.0"
+    },
+    "replace": {
+        "bower-asset/jquery": "*",
+        "bower-asset/inputmask": "*",
+        "bower-asset/punycode": "*",
+        "bower-asset/yii2-pjax": "*"
+    },
+    "config": {"platform-check": false, "allow-plugins": {"yiisoft/yii2-composer": false}}
+}

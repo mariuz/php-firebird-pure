@@ -138,7 +138,14 @@ return static function (callable $connect, int $serverMajor, array &$out = []): 
     $st = $db->prepare('insert into t (id, s) values (?, ?) returning id, s');
     $st->execute([10, 'ret']);
     $out['insert returning'] = $rows($st);
+    $out['insert returning rowCount'] = $st->rowCount();
     $out['select rowCount'] = $db->query('select * from t')->rowCount();
+    // for a cursor, pdo_firebird counts the rows fetched so far
+    $st = $db->query('select * from t');
+    $st->fetch();
+    $out['select rowCount after fetch'] = $st->rowCount();
+    $st->fetchAll();
+    $out['select rowCount after fetchAll'] = $st->rowCount();
 
     // transactions
     $out['begin'] = $db->beginTransaction();
@@ -288,6 +295,20 @@ return static function (callable $connect, int $serverMajor, array &$out = []): 
     $out['executable procedure'] = $rows($st);
     $st = $db->query('execute block returns (x integer) as declare i integer = 0; begin while (i < 3) do begin x = :i; i = i + 1; suspend; end end');
     $out['execute block'] = $rows($st);
+    // an EXECUTE BLOCK without output counts the rows it changed
+    $db->exec('create table eb (id integer)');
+    $out['execute block exec count'] = $db->exec('execute block as begin insert into eb values (1); insert into eb values (2); end');
+    $st = $db->prepare('execute block as begin update eb set id = id + 10; insert into eb values (3); end');
+    $st->execute();
+    $out['execute block rowCount'] = $st->rowCount();
+    // DDL through EXECUTE STATEMENT, on a statement handle that had an output format before
+    $st = $db->prepare('insert into eb values (?) returning id');
+    $st->execute([4]);
+    $out['returning before block'] = $rows($st);
+    $st = null;
+    $st = $db->prepare("execute block as begin execute statement 'drop table eb'; end");
+    $out['execute block with DDL'] = [$st->execute(), $st->rowCount()];
+    $out['after execute block with DDL'] = $db->query('select count(*) from rdb$relations where rdb$relation_name = \'EB\'')->fetchColumn();
 
     // the less common fetch modes and statement methods
     $db->exec('create table m (id integer, name varchar(10), grp varchar(5))');

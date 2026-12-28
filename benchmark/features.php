@@ -44,7 +44,7 @@ $features = [
     ['area' => 'SQL and types', 'feature' => 'Services API (backup, restore, users, statistics, limbo)', 'status' => 'yes', 'note' => 'backups also to and from this computer'],
     ['area' => 'SQL and types', 'feature' => 'nbackup and trace sessions (Services API)', 'status' => 'yes', 'note' => 'nbackup GUIDs, in-place restore, fixup and history clean-up on Firebird 4 and later; auto admin mapping'],
     // ---------------------------------------------------------------- APIs
-    ['area' => 'PHP APIs', 'feature' => 'PDO style (FirebirdPure\\PDO), compared with pdo_firebird', 'status' => 'yes', 'note' => '133 checks equal'],
+    ['area' => 'PHP APIs', 'feature' => 'PDO style (FirebirdPure\\PDO), compared with pdo_firebird', 'status' => 'yes', 'note' => '141 checks equal'],
     ['area' => 'PHP APIs', 'feature' => 'PDO::FETCH_LAZY, ATTR_STATEMENT_CLASS', 'status' => 'yes', 'note' => 'compared with pdo_firebird; the row class is FirebirdPure\\PDORow'],
     ['area' => 'SQL and types', 'feature' => 'Firebird 6 schemas: search path, schema in column metadata', 'status' => 'yes', 'note' => 'the schema in getColumnMeta(); pdo_firebird does not report it'],
     ['area' => 'PHP APIs', 'feature' => 'LOCK_TIMEOUT (NO WAIT, lock timeout) in the PDO style', 'status' => 'yes', 'note' => 'as proposed for pdo_firebird in php/php-src#26359, not merged yet'],
@@ -54,7 +54,7 @@ $features = [
     ['area' => 'PHP APIs', 'feature' => 'Low-level Connection and Statement classes', 'status' => 'yes'],
     ['area' => 'PHP APIs', 'feature' => 'PHP 8.1 to 8.6, 64-bit', 'status' => 'yes', 'note' => 'tested on Linux only'],
     ['area' => 'PHP APIs', 'feature' => 'Doctrine DBAL 4 driver of its own (FirebirdPure\\Dbal\\Driver)', 'status' => 'yes', 'note' => 'DBAL functional tests: no failure that pdo_firebird does not have too; platforms of satag/doctrine-firebird-driver'],
-    ['area' => 'PHP APIs', 'feature' => 'Laravel (laravel-firebird) and Doctrine DBAL', 'status' => 'yes', 'note' => 'one scenario each, same results as on pdo_firebird'],
+    ['area' => 'PHP APIs', 'feature' => 'Laravel, Doctrine DBAL, Doctrine ORM and Yii 2', 'status' => 'yes', 'note' => 'one scenario each, same results as on pdo_firebird'],
     ['area' => 'PHP APIs', 'feature' => 'PHP on Windows', 'status' => 'yes', 'note' => 'tested with the windows.php.net builds of PHP 8.6 and 8.1, x64'],
     ['area' => 'PHP APIs', 'feature' => '32-bit PHP', 'status' => 'yes', 'note' => 'BIGINT as decimal strings, as the extensions do there; tested with PHP 8.4 for i386'],
 ];

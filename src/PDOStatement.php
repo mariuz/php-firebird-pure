@@ -28,6 +28,7 @@ class PDOStatement extends \PDOStatement
     private array $error = ['00000', null, null];
     private bool $executed = false;
     private int $rowCount = 0;
+    private bool $cursor = false;
     /** @var string[]|null column names as returned to the caller */
     private ?array $colNames = null;
     /** @var array<int,string> column index => 'f' float, 'd' date, 't' time, 's' timestamp, 'i' int/bool to stringify */
@@ -155,9 +156,14 @@ class PDOStatement extends \PDOStatement
         try {
             $st = $this->st;
             $type = $st->type;
-            $wantCount = $type === Statement::TYPE_INSERT || $type === Statement::TYPE_UPDATE || $type === Statement::TYPE_DELETE;
+            // as pdo_firebird: EXECUTE BLOCK and DML with RETURNING (TYPE_EXEC_PROCEDURE) count the rows they changed
+            $wantCount = $type === Statement::TYPE_INSERT || $type === Statement::TYPE_UPDATE || $type === Statement::TYPE_DELETE
+                || $type === Statement::TYPE_EXEC_PROCEDURE;
             $st->execute($this->pdo->tr(), $values, $wantCount);
             $this->rowCount = $wantCount ? $st->affectedRows() : 0;
+            // as pdo_firebird: for a cursor (SELECT, and on Firebird 5 and later DML with RETURNING that can return
+            // several rows), rowCount() is the number of rows fetched so far
+            $this->cursor = $type === Statement::TYPE_SELECT || $type === Statement::TYPE_SELECT_FOR_UPD;
             $this->executed = true;
             $this->settings = null;
             $this->pdo->afterExecute();
@@ -270,6 +276,9 @@ class PDOStatement extends \PDOStatement
         }
         if ($row === null) {
             return null;
+        }
+        if ($this->cursor) {
+            $this->rowCount++;
         }
         if ($this->convert) {
             $this->convertRow($row);
@@ -503,6 +512,9 @@ class PDOStatement extends \PDOStatement
         } catch (FirebirdException $e) {
             $this->pdo->raise($e, $this);
             return [];
+        }
+        if ($this->cursor) {
+            $this->rowCount += \count($rows);
         }
         if ($this->convert) {
             foreach ($rows as &$row) {
