@@ -20,7 +20,7 @@ use FirebirdPure\Statement;
  */
 final class Runtime
 {
-    public const VERSION = '0.8.0';
+    public const VERSION = '0.9.0';
 
     /**
      * PHP date() patterns, as the ibase.dateformat / timeformat / timestampformat settings of php-firebird 6.1.1: for

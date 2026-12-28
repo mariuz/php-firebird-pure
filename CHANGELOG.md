@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.0 (28 December 2026)
 
 - **Fixed: `rowCount()` of `EXECUTE BLOCK` and of DML with `RETURNING`.** `FirebirdPure\PDO` gave 0; like `pdo_firebird` it
   now gives the rows the statement changed, from `exec()` too. For a cursor (`SELECT`, and on Firebird 5 and later DML with
